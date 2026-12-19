@@ -13,6 +13,8 @@ Discord bot of Gruppe Adler, written in Rust.
 
 Copy `config/config_sample.json` to `config/config.json`. Another path can be set with `BLECHADLER_CONFIG`.
 
+`leet.time` is the time `/leet` compares with, by default `13:37`. It's always German time.
+
 The gallery needs:
 - `gallery.discordChannelIDs`: the channels in which the command works. Their topic should tell that
   everything posted there can be published on the homepage.

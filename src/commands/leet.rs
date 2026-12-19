@@ -2,7 +2,7 @@
 //! Used to find out who was the first to post at 13:37.
 
 use anyhow::Context as _;
-use jiff::{Timestamp, tz::TimeZoneDatabase};
+use jiff::{Timestamp, civil::Time, tz::TimeZoneDatabase};
 use twilight_model::application::{
     command::{Command, CommandType},
     interaction::application_command::{CommandData, CommandOptionValue},
@@ -35,7 +35,7 @@ pub fn message_command() -> Command {
     CommandBuilder::new(MESSAGE_NAME, "", CommandType::Message).build()
 }
 
-pub async fn run(data: &CommandData, responder: &Responder) -> anyhow::Result<()> {
+pub async fn run(data: &CommandData, leet: Time, responder: &Responder) -> anyhow::Result<()> {
     let snowflake = data
         .options
         .iter()
@@ -45,18 +45,22 @@ pub async fn run(data: &CommandData, responder: &Responder) -> anyhow::Result<()
         })
         .unwrap_or_default();
 
-    let time = describe(parse_snowflake(snowflake)?)?;
+    let time = describe(parse_snowflake(snowflake)?, leet)?;
     responder.reply(&time).await
 }
 
-pub async fn run_for_message(data: &CommandData, responder: &Responder) -> anyhow::Result<()> {
+pub async fn run_for_message(
+    data: &CommandData,
+    leet: Time,
+    responder: &Responder,
+) -> anyhow::Result<()> {
     let message = data
         .target_id
         .zip(data.resolved.as_ref())
         .and_then(|(id, resolved)| resolved.messages.get(&id.cast()))
         .context("message is missing")?;
 
-    let time = describe(message.id.get())?;
+    let time = describe(message.id.get(), leet)?;
     responder
         .reply(&format!("{time} · <@{}>", message.author.id))
         .await
@@ -80,19 +84,19 @@ fn parse_snowflake(text: &str) -> Result<u64, UserError> {
 }
 
 /// Always has the same width around 13:37, so that several answers can be compared at a glance
-fn describe(snowflake: u64) -> anyhow::Result<String> {
+fn describe(snowflake: u64, leet: Time) -> anyhow::Result<String> {
     let milliseconds = (snowflake >> 22) + DISCORD_EPOCH;
     let time = Timestamp::from_millisecond(milliseconds.try_into()?)?
         .to_zoned_datetime(TimeZoneDatabase::bundled().get(TIME_ZONE)?);
     let leet = time
         .date()
-        .at(13, 37, 0, 0)
+        .to_datetime(leet)
         .to_zoned_datetime(time.time_zone().clone())?;
     let distance = time.timestamp().as_millisecond() - leet.timestamp().as_millisecond();
 
     let clock = time.strftime("%H:%M:%S%.3f");
     let date = time.strftime("%d.%m.%Y");
-    // one minute before until the end of 13:37
+    // one minute before until the end of the minute
     if !(-60_000..60_000).contains(&distance) {
         return Ok(format!("`{clock}` · {date}"));
     }
@@ -114,17 +118,19 @@ fn describe(snowflake: u64) -> anyhow::Result<String> {
 mod tests {
     use super::*;
 
+    const LEET: Time = Time::constant(13, 37, 0, 0);
+
     fn describe_time(time: &str) -> String {
         let milliseconds: Timestamp = time.parse().unwrap();
         let milliseconds = u64::try_from(milliseconds.as_millisecond()).unwrap();
-        describe((milliseconds - DISCORD_EPOCH) << 22).unwrap()
+        describe((milliseconds - DISCORD_EPOCH) << 22, LEET).unwrap()
     }
 
     #[test]
     fn shows_time_of_snowflake() {
         // example from the Discord docs: 2016-04-30 11:18:25.796 UTC
         assert_eq!(
-            describe(175_928_847_299_117_063).unwrap(),
+            describe(175_928_847_299_117_063, LEET).unwrap(),
             "`13:18:25.796` · 30.04.2016"
         );
     }
@@ -148,6 +154,14 @@ mod tests {
         assert_eq!(
             describe_time("2026-07-01T11:38:00Z"),
             "`13:38:00.000` · 01.07.2026"
+        );
+    }
+
+    #[test]
+    fn other_time_for_testing() {
+        assert_eq!(
+            describe(175_928_847_299_117_063, Time::constant(13, 18, 0, 0)).unwrap(),
+            "✅ `13:18:25.796` `+25.796 s` · 30.04.2016"
         );
     }
 

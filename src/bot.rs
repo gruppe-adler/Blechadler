@@ -97,8 +97,10 @@ impl Bot {
         let channel_id = channel_id(interaction);
 
         match (data.name.as_str(), &self.offtopic, &self.gallery) {
-            (leet::NAME, ..) => leet::run(data, responder).await,
-            (leet::MESSAGE_NAME, ..) => leet::run_for_message(data, responder).await,
+            (leet::NAME, ..) => leet::run(data, self.config.leet.time, responder).await,
+            (leet::MESSAGE_NAME, ..) => {
+                leet::run_for_message(data, self.config.leet.time, responder).await
+            }
             (teamspeak::NAME, ..) => {
                 teamspeak::run(
                     &self.config.teamspeak,

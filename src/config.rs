@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context as _;
+use jiff::civil::Time;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use twilight_model::id::{
     Id,
@@ -16,6 +17,8 @@ pub struct Config {
     pub client_id: Id<ApplicationMarker>,
     pub guild_id: Id<GuildMarker>,
     pub teamspeak: TeamspeakConfig,
+    #[serde(default)]
+    pub leet: LeetConfig,
     #[serde(default)]
     pub offtopic: OfftopicConfig,
     #[serde(default)]
@@ -34,6 +37,22 @@ pub struct TeamspeakConfig {
     pub discord_channel_ids: Vec<Id<ChannelMarker>>,
     pub join_emoji: String,
     pub leave_emoji: String,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct LeetConfig {
+    /// German time, can be changed for testing
+    #[serde(deserialize_with = "time")]
+    pub time: Time,
+}
+
+impl Default for LeetConfig {
+    fn default() -> Self {
+        Self {
+            time: Time::constant(13, 37, 0, 0),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -96,6 +115,12 @@ impl Config {
     }
 }
 
+fn time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Time, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(D::Error::custom)
+}
+
 /// The sample config contains empty strings for ids which aren't set
 fn id_or_empty<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -119,6 +144,18 @@ mod tests {
         assert_eq!(config.guild_id.get(), 106_824_005_322_838_016);
         assert_eq!(config.offtopic.main_category, None);
         assert!(!config.gallery.is_configured());
+    }
+
+    #[test]
+    fn leet_time_can_be_changed() {
+        let parse = |json| serde_json::from_str::<LeetConfig>(json).map(|config| config.time);
+
+        assert_eq!(parse("{}").unwrap(), Time::constant(13, 37, 0, 0));
+        assert_eq!(
+            parse(r#"{ "time": "20:05" }"#).unwrap(),
+            Time::constant(20, 5, 0, 0)
+        );
+        assert!(parse(r#"{ "time": "25:00" }"#).is_err());
     }
 
     #[test]
