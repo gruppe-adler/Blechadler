@@ -77,6 +77,12 @@ enum Item {
 }
 
 impl Item {
+    fn source(&self) -> &str {
+        match self {
+            Self::Image { source, .. } | Self::Video { source, .. } => source,
+        }
+    }
+
     fn name(&self) -> String {
         match self {
             Self::Image { filename, .. } => filename.clone(),
@@ -298,7 +304,8 @@ impl Gallery {
                     .await
             }
         };
-        info!(?item, ?result, "gallery upload");
+        // without the url, because everyone who has it can open the image
+        info!(source = item.source(), ?result, "gallery upload");
         result
     }
 }

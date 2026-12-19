@@ -97,13 +97,14 @@ fn create_gallery(config: &Config) -> Option<Gallery> {
         info!("gallery is disabled, because no channels and roles are configured");
         return None;
     }
-    let Some(token) = config
-        .gallery
-        .token(env::var("GALLERY_TOKEN").ok().as_deref())
-    else {
+    let token_from_env = env::var("GALLERY_TOKEN").ok();
+    let Some(token) = config.gallery.token(token_from_env.as_deref()) else {
         error!("gallery is disabled, because its token is not set");
         return None;
     };
+    if !config.gallery.token.is_empty() && config.gallery.token.trim() != token {
+        warn!("GALLERY_TOKEN is used instead of the different token in the config file");
+    }
     match GalleryClient::new(&config.gallery.url, &token, GALLERY_RETRY_DELAY) {
         Ok(client) => Some(Gallery::new(client, config.guild_id, &config.gallery)),
         Err(error) => {
