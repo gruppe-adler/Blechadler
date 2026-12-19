@@ -62,4 +62,14 @@ The tests use fake servers, so they need neither Discord nor TeamSpeak.
 Every push to `rewrite` publishes `gruppeadler/blechadler:rewrite` after all checks have passed, and watchtower
 then updates the running container. Each image is also tagged with its commit, which can be used to go back.
 
-The container doesn't run as root, so `config.json` has to be readable for everyone.
+The container runs as `nobody` (id 65534) and not as root. `config.json` contains secrets, so only this user should be
+able to read it:
+
+```sh
+sudo chown 65534:65534 config/config.json
+sudo chmod 600 config/config.json
+```
+
+The server query of TeamSpeak isn't encrypted, not even the password. So the bot should reach it without the internet in
+between, e.g. on the same server, in a private network, or through a VPN or SSH tunnel. Set `teamspeak.ip` and
+`teamspeak.port` to that address.
