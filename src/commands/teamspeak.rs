@@ -1,6 +1,10 @@
 //! Shows who is on the `TeamSpeak` server and announces who joins and leaves
 
-use std::{fmt::Write as _, sync::Arc};
+use std::{
+    fmt::Write as _,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -17,11 +21,13 @@ use twilight_util::builder::command::CommandBuilder;
 
 use crate::{
     config::TeamspeakConfig,
-    discord::{Responder, UserError, escape_markdown, split_message},
+    discord::{Responder, UserError, break_links, escape_name, split_message},
     teamspeak::{Channel, ChannelsError, Event, Teamspeak, User},
 };
 
 pub const NAME: &str = "ts";
+/// Everyone can create new `TeamSpeak` identities, so they must not be able to ping all the time
+const PING_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const LINE: &str = "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬";
 
 pub fn command() -> Command {
@@ -87,7 +93,7 @@ fn render(channels: &[Channel]) -> String {
 fn render_channels(channels: &[Channel], text: &mut String) {
     for channel in channels {
         if !channel.users.is_empty() {
-            let name = escape_markdown(&channel.name);
+            let name = escape_name(&channel.name);
             let _ = writeln!(text, "\n**{name}** ({})", channel.users.len());
             for user in &channel.users {
                 text.push_str(&render_user(user));
@@ -99,7 +105,7 @@ fn render_channels(channels: &[Channel], text: &mut String) {
 }
 
 fn render_user(user: &User) -> String {
-    let nickname = escape_markdown(&user.nickname);
+    let nickname = escape_name(&user.nickname);
     match user.idle.as_secs() / 3600 {
         0 => format!("🔹 {nickname}"),
         hours => format!("🔸 {nickname} (Idle {hours}h)"),
@@ -114,20 +120,26 @@ pub async fn announce(
     mut events: mpsc::Receiver<Event>,
 ) {
     let [join_emoji, leave_emoji] = load_emojis(&http, guild_id, &config).await;
+    let mut last_ping: Option<Instant> = None;
 
     while let Some(event) = events.recv().await {
         match event {
             Event::Joined { nickname, is_new } => {
-                let name = escape_markdown(&nickname);
+                let name = escape_name(&nickname);
                 let message = format!("{join_emoji}  **{name}** joined");
                 send(&http, &config, &message, &[]).await;
                 if is_new {
                     let message = new_user_message(&nickname);
-                    send(&http, &config, &message, &[MentionType::Everyone]).await;
+                    if last_ping.is_none_or(|ping| ping.elapsed() >= PING_COOLDOWN) {
+                        last_ping = Some(Instant::now());
+                        send(&http, &config, &message, &[MentionType::Everyone]).await;
+                    } else {
+                        send(&http, &config, &message, &[]).await;
+                    }
                 }
             }
             Event::Left { nickname } => {
-                let name = escape_markdown(&nickname);
+                let name = escape_name(&nickname);
                 let message = format!("{leave_emoji}  **{name}** left");
                 send(&http, &config, &message, &[]).await;
             }
@@ -137,7 +149,9 @@ pub async fn announce(
 
 /// The only message which is allowed to ping, so the nickname must not be able to add a mention
 fn new_user_message(nickname: &str) -> String {
-    let nickname = nickname.replace('`', "'").replace('@', "@\u{200b}");
+    let nickname = break_links(nickname)
+        .replace('`', "'")
+        .replace('@', "@\u{200b}");
     format!("@here `{nickname}` ist neu")
 }
 

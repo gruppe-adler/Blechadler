@@ -4,10 +4,10 @@ use std::{sync::Arc, time::Duration};
 
 use blechadler::{
     bot::Bot,
-    commands::{gallery::Gallery, offtopic::Offtopic},
+    commands::{gallery::Gallery, offtopic::Offtopic, teamspeak::announce},
     config::Config,
     gallery::GalleryClient,
-    teamspeak::Teamspeak,
+    teamspeak::{Event, Teamspeak},
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -117,12 +117,36 @@ impl Test {
     }
 
     async fn offtopic(&self, roles: &[&str], subcommand: &str, channel: Option<&str>) {
+        self.offtopic_with_permissions(roles, subcommand, channel, "1024")
+            .await;
+    }
+
+    /// With the permissions of the caller in the channel
+    async fn offtopic_with_permissions(
+        &self,
+        roles: &[&str],
+        subcommand: &str,
+        channel: Option<&str>,
+        permissions: &str,
+    ) {
+        let resolved: serde_json::Map<_, _> = channel
+            .map(|id| {
+                let channel =
+                    json!({ "id": id, "type": 0, "name": "x", "permissions": permissions });
+                (id.to_owned(), channel)
+            })
+            .into_iter()
+            .collect();
         let options: Vec<_> = channel
             .map(|id| json!({ "name": "channel", "type": 7, "value": id }))
             .into_iter()
             .collect();
         let subcommand = json!([{ "name": subcommand, "type": 1, "options": options }]);
-        self.command("70", roles, "offtopic", subcommand).await;
+        let data = json!({
+            "id": "200", "type": 1, "name": "offtopic", "options": subcommand,
+            "resolved": { "channels": resolved },
+        });
+        self.interaction(2, "70", roles, data).await;
     }
 
     async fn submit(&self, roles: &[&str], custom_id: &str, fields: &[(&str, Value)]) {
@@ -286,6 +310,23 @@ async fn offtopic_is_only_for_adler() {
 }
 
 #[tokio::test]
+async fn offtopic_channels_of_others_stay_private() {
+    for subcommand in ["edit", "archive", "unarchive"] {
+        let test = Test::start().await;
+        // the bot itself could see it
+        test.discord_answers("GET", "/channels/20", channel("20", "10", "secret", 0))
+            .await;
+
+        test.offtopic_with_permissions(&[ADLER], subcommand, Some("20"), "2048")
+            .await;
+
+        assert!(text(&test.answer().await).contains("gar nicht sehen"));
+        assert!(test.requests("GET", "/channels/20").await.is_empty());
+        assert!(test.requests("PATCH", "/channels/20").await.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn archive_keeps_permissions_and_sorts_the_category() {
     let test = Test::start().await;
     test.discord_answers("GET", "/channels/20", channel("20", "10", "b", 0))
@@ -414,6 +455,71 @@ async fn role_is_deleted_if_channel_can_not_be_created() {
 
     assert!(test.edited().await.contains("schief gelaufen"));
     assert_eq!(test.requests("DELETE", "/guilds/2/roles/56").await.len(), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_left_behind_if_the_user_does_not_get_the_role() {
+    let test = Test::start().await;
+    let mut category = channel("10", "10", "Offtopic", 0);
+    category["parent_id"] = Value::Null;
+    test.discord_answers("GET", "/channels/10", category).await;
+    test.discord_answers("POST", "/guilds/2/roles", role("56"))
+        .await;
+    let games = channel("24", "10", "games", 0);
+    test.discord_answers("POST", "/guilds/2/channels", games.clone())
+        .await;
+    test.discord_answers("DELETE", "/channels/24", games).await;
+    test.discord_answers("DELETE", "/guilds/2/roles/56", json!(null))
+        .await;
+
+    test.submit(
+        &[ADLER],
+        "offtopic-create",
+        &[("channel_name", json!("games"))],
+    )
+    .await;
+
+    assert!(test.edited().await.contains("schief gelaufen"));
+    assert_eq!(test.requests("DELETE", "/channels/24").await.len(), 1);
+    assert_eq!(test.requests("DELETE", "/guilds/2/roles/56").await.len(), 1);
+}
+
+#[tokio::test]
+async fn new_teamspeak_users_ping_only_once_in_a_while() {
+    let test = Test::start().await;
+    let (sender, events) = mpsc::channel(2);
+    for nickname in ["discord.gg/a", "b"] {
+        let nickname = nickname.to_owned();
+        let event = Event::Joined {
+            nickname,
+            is_new: true,
+        };
+        sender.send(event).await.unwrap();
+    }
+    drop(sender);
+
+    announce(
+        Arc::clone(&test.bot.http),
+        test.bot.config.guild_id,
+        test.bot.config.teamspeak.clone(),
+        events,
+    )
+    .await;
+
+    let messages = test.requests("POST", "/channels/70/messages").await;
+    let pings: Vec<_> = messages
+        .iter()
+        .map(|message| &message["allowed_mentions"]["parse"])
+        .collect();
+    assert_eq!(
+        pings,
+        [&json!([]), &json!(["everyone"]), &json!([]), &json!([])]
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| !message["content"].as_str().unwrap().contains("discord.gg"))
+    );
 }
 
 #[tokio::test]

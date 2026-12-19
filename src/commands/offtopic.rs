@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use anyhow::{Context as _, anyhow};
+use tracing::warn;
 use twilight_http::Client;
 use twilight_model::{
     application::{
@@ -113,18 +114,20 @@ impl Offtopic {
         match name.as_str() {
             "create" => Self::show_create_modal(responder).await,
             "edit" => {
-                self.show_edit_modal(http, channel_option(options)?, responder)
+                self.show_edit_modal(http, visible_channel(data, options)?, responder)
                     .await
             }
             "archive" => {
+                let channel_id = visible_channel(data, options)?;
                 responder.defer(true).await?;
-                self.move_channel(http, channel_option(options)?, self.main, self.archive)
+                self.move_channel(http, channel_id, self.main, self.archive)
                     .await?;
                 responder.edit(DONE).await
             }
             "unarchive" => {
+                let channel_id = visible_channel(data, options)?;
                 responder.defer(true).await?;
-                self.move_channel(http, channel_option(options)?, self.archive, self.main)
+                self.move_channel(http, channel_id, self.archive, self.main)
                     .await?;
                 responder.edit(DONE).await
             }
@@ -218,16 +221,24 @@ impl Offtopic {
             Ok(channel) => channel,
             Err(error) => {
                 // otherwise every failed try would leave a role behind
-                if let Err(error) = http.delete_role(self.guild_id, role.id).await {
-                    tracing::warn!(?error, "could not delete unused role");
-                }
+                self.delete_unused_role(http, role.id).await;
                 return Err(error);
             }
         };
 
-        http.add_guild_member_role(self.guild_id, user_id, role.id)
-            .await?;
-        self.order_category(http, self.main).await?;
+        let added = http.add_guild_member_role(self.guild_id, user_id, role.id);
+        if let Err(error) = added.await {
+            // without the role the user can't see the channel and would create another one
+            if let Err(error) = http.delete_channel(channel.id).await {
+                warn!(?error, "could not delete unused channel");
+            }
+            self.delete_unused_role(http, role.id).await;
+            return Err(error.into());
+        }
+        // the channel is already usable, so this is no reason to report a failure
+        if let Err(error) = self.order_category(http, self.main).await {
+            warn!(?error, "could not sort the new channel");
+        }
 
         responder
             .edit(&format!(
@@ -235,6 +246,12 @@ impl Offtopic {
                 channel.id
             ))
             .await
+    }
+
+    async fn delete_unused_role(&self, http: &Client, role_id: Id<RoleMarker>) {
+        if let Err(error) = http.delete_role(self.guild_id, role_id).await {
+            warn!(?error, "could not delete unused role");
+        }
     }
 
     /// Only people with the role are ever able to see the channel
@@ -394,6 +411,29 @@ fn channel_option(options: &[CommandDataOption]) -> anyhow::Result<Id<ChannelMar
             _ => None,
         })
         .context("channel option is missing")
+}
+
+/// The channel of the command, if the user can see it. The bot can see more channels than most users.
+fn visible_channel(
+    data: &CommandData,
+    options: &[CommandDataOption],
+) -> anyhow::Result<Id<ChannelMarker>> {
+    let channel_id = channel_option(options)?;
+    let is_visible = data
+        .resolved
+        .as_ref()
+        .and_then(|resolved| resolved.channels.get(&channel_id))
+        .is_some_and(|channel| {
+            channel
+                .permissions
+                .intersects(Permissions::VIEW_CHANNEL | Permissions::ADMINISTRATOR)
+        });
+    if !is_visible {
+        return Err(
+            UserError::new("Diggi 🤔 den Channel kannst du doch gar nicht sehen 😑").into(),
+        );
+    }
+    Ok(channel_id)
 }
 
 fn description_field(value: Option<String>) -> twilight_model::channel::message::Component {

@@ -120,6 +120,10 @@ impl Export<'_> {
     async fn add_channel(&mut self, channel_id: Id<ChannelMarker>) -> anyhow::Result<()> {
         let mut before = None;
         let mut count = 0;
+        // Discord never hides messages from or to the bot, so they don't tell if the intent is missing.
+        // The user of a bot has the same id as its application.
+        let bot_id = self.config.client_id.cast::<UserMarker>();
+        let mut could_be_hidden = false;
         let mut has_content = false;
 
         loop {
@@ -136,7 +140,12 @@ impl Export<'_> {
             count += messages.len();
             before = messages.last().map(|message| message.id);
             for message in &messages {
-                has_content |= !message.content.is_empty() || !message.attachments.is_empty();
+                let is_always_visible = message.author.id == bot_id
+                    || message.mentions.iter().any(|mention| mention.id == bot_id);
+                if !is_always_visible {
+                    could_be_hidden = true;
+                    has_content |= !message.content.is_empty() || !message.attachments.is_empty();
+                }
                 // right now, because the links to the attachments expire
                 self.add_message(message).await?;
             }
@@ -150,7 +159,7 @@ impl Export<'_> {
             }
         }
 
-        if count > 0 && !has_content {
+        if could_be_hidden && !has_content {
             bail!(
                 "Discord hides the content of all messages in channel {channel_id}. \
                 Turn on the Message Content Intent of the bot in the Developer Portal."

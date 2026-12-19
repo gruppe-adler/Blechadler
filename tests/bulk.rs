@@ -239,6 +239,36 @@ async fn explains_missing_intent() {
 }
 
 #[tokio::test]
+async fn visible_messages_do_not_hide_the_missing_intent() {
+    let test = Test::start("missing_intent_with_bot").await;
+    // the bot has the id 1, its own messages and those which mention it are never hidden
+    let mut mention = message(103, "61", "Hallo <@1>", &[]);
+    mention["mentions"] = json!([{
+        "id": "1", "username": "bot", "discriminator": "0", "avatar": null, "public_flags": 0
+    }]);
+    test.history(
+        vec![
+            mention,
+            message(102, "1", "Hallo", &[]),
+            message(101, "61", "", &[]),
+        ],
+        None,
+    )
+    .await;
+
+    let error = test.export().await.unwrap_err().to_string();
+    assert!(error.contains("Message Content Intent"), "{error}");
+}
+
+#[tokio::test]
+async fn channel_with_only_messages_of_the_bot_is_fine() {
+    let test = Test::start("only_bot").await;
+    test.history(vec![message(101, "1", "", &[])], None).await;
+
+    test.export().await.unwrap();
+}
+
+#[tokio::test]
 async fn unknown_items_are_noticed_before_the_upload() {
     let test = Test::start("unknown_items").await;
     test.history(vec![message(101, "61", "Hallo", &[])], None)

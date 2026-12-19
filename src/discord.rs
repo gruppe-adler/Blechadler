@@ -243,6 +243,24 @@ pub fn escape_markdown(text: &str) -> String {
     escaped
 }
 
+/// For names chosen by strangers: neither formatted as markdown, nor turned into links or invites
+pub fn escape_name(name: &str) -> String {
+    escape_markdown(&break_links(name))
+}
+
+/// Adds invisible spaces, so that Discord doesn't recognize links like `https://…` and `discord.gg/…`
+pub fn break_links(text: &str) -> String {
+    let mut broken = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        broken.push(c);
+        if matches!(c, '.' | ':') && chars.peek().is_some_and(|next| !next.is_whitespace()) {
+            broken.push('\u{200b}');
+        }
+    }
+    broken
+}
+
 pub fn truncate(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -282,6 +300,16 @@ mod tests {
     fn escapes_markdown() {
         assert_eq!(escape_markdown("[GA] Foo_Bar*"), r"\[GA\] Foo\_Bar\*");
         assert_eq!(escape_markdown("Jörg 😎"), "Jörg 😎");
+    }
+
+    #[test]
+    fn names_are_not_links() {
+        assert_eq!(
+            escape_name("https://example.org"),
+            "https:\u{200b}//example.\u{200b}org"
+        );
+        assert_eq!(escape_name("discord.gg/a_b"), "discord.\u{200b}gg/a\\_b");
+        assert_eq!(escape_name("Dr. Foo :"), "Dr. Foo :");
     }
 
     #[test]

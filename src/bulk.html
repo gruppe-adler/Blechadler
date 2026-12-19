@@ -241,7 +241,9 @@ $('view').addEventListener('close', () => {
 });
 
 $('view').addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && e.key === 'Enter') return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // holding Enter would otherwise click the focused button and take the next image without anyone looking at it
+    if (e.repeat && e.key === 'Enter') { e.preventDefault(); return; }
     const typing = e.target.tagName === 'INPUT';
     if (typing) {
         // Enter leaves the field, so the next Enter takes the image
