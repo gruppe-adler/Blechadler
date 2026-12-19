@@ -96,16 +96,17 @@ fn describe(snowflake: u64, leet: Time) -> anyhow::Result<String> {
 
     let clock = time.strftime("%H:%M:%S%.3f");
     let date = time.strftime("%d.%m.%Y");
-    // one minute before until the end of the minute
-    if !(-60_000..60_000).contains(&distance) {
+    // only the minute itself counts, but also show who was up to a minute too early or too late
+    if !(-60_000..120_000).contains(&distance) {
         return Ok(format!("`{clock}` · {date}"));
     }
 
-    let (emoji, sign) = if distance < 0 {
-        ("❌", '-')
+    let emoji = if (0..60_000).contains(&distance) {
+        "✅"
     } else {
-        ("✅", '+')
+        "❌"
     };
+    let sign = if distance < 0 { '-' } else { '+' };
     let distance = distance.unsigned_abs();
     Ok(format!(
         "{emoji} `{clock}` `{sign}{:02}.{:03} s` · {date}",
@@ -153,7 +154,15 @@ mod tests {
         );
         assert_eq!(
             describe_time("2026-07-01T11:38:00Z"),
-            "`13:38:00.000` · 01.07.2026"
+            "❌ `13:38:00.000` `+60.000 s` · 01.07.2026"
+        );
+        assert_eq!(
+            describe_time("2026-07-01T11:39:00Z"),
+            "`13:39:00.000` · 01.07.2026"
+        );
+        assert_eq!(
+            describe_time("2026-07-01T11:35:59.999Z"),
+            "`13:35:59.999` · 01.07.2026"
         );
     }
 
