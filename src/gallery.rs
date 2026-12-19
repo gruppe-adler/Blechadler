@@ -77,11 +77,11 @@ impl GalleryClient {
             bail!("gallery url has to start with https://, otherwise the token isn't encrypted");
         }
         if token.len() < MIN_TOKEN_LENGTH {
-            bail!("GALLERY_TOKEN needs at least {MIN_TOKEN_LENGTH} characters");
+            bail!("gallery token needs at least {MIN_TOKEN_LENGTH} characters");
         }
 
         let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
-            .context("GALLERY_TOKEN contains invalid characters")?;
+            .context("gallery token contains invalid characters")?;
         authorization.set_sensitive(true);
 
         Ok(Self {
@@ -196,10 +196,7 @@ impl GalleryClient {
                         ));
                     }
                     if !status.is_server_error() && status != StatusCode::TOO_MANY_REQUESTS {
-                        warn!(
-                            problem,
-                            "gallery does not work, check url and GALLERY_TOKEN"
-                        );
+                        warn!(problem, "gallery does not work, check its url and token");
                         return Err(UploadError::Unavailable(
                             "die Homepage lehnt mich ab, sag bitte einem Admin Bescheid".to_owned(),
                         ));

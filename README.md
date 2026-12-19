@@ -16,7 +16,8 @@ The gallery needs:
 - `gallery.discordChannelIDs`: the channels in which the command works. Their topic should tell that
   everything posted there can be published on the homepage.
 - `gallery.allowedRoles`: who can add something, including messages of others
-- the environment variable `GALLERY_TOKEN` with the same value as on the homepage
+- `gallery.token`: the same value as `GALLERY_TOKEN` on the homepage. The environment variable `GALLERY_TOKEN` also
+  works and takes precedence.
 
 `gallery.url` is the address of the API, by default the one of the real homepage. It has to start with `https://`,
 except for `localhost` and `127.0.0.1`, e.g. to test with a local homepage.

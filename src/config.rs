@@ -51,6 +51,8 @@ pub struct OfftopicConfig {
 pub struct GalleryConfig {
     /// Base URL of the gallery API
     pub url: String,
+    /// Can also be set with the environment variable `GALLERY_TOKEN`
+    pub token: String,
     #[serde(rename = "discordChannelIDs")]
     pub discord_channel_ids: Vec<Id<ChannelMarker>>,
     pub allowed_roles: Vec<Id<RoleMarker>>,
@@ -60,6 +62,7 @@ impl Default for GalleryConfig {
     fn default() -> Self {
         Self {
             url: "https://gruppe-adler.de/api/v1/gallery".to_owned(),
+            token: String::new(),
             discord_channel_ids: Vec::new(),
             allowed_roles: Vec::new(),
         }
@@ -70,6 +73,16 @@ impl GalleryConfig {
     /// Without a channel or a role nobody could use the gallery
     pub fn is_configured(&self) -> bool {
         !self.discord_channel_ids.is_empty() && !self.allowed_roles.is_empty()
+    }
+
+    /// The token from the environment takes precedence over the one from the config file
+    pub fn token(&self, from_env: Option<&str>) -> Option<String> {
+        [from_env, Some(&self.token)]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|token| !token.is_empty())
+            .map(ToOwned::to_owned)
     }
 }
 
@@ -106,6 +119,16 @@ mod tests {
         assert_eq!(config.guild_id.get(), 106_824_005_322_838_016);
         assert_eq!(config.offtopic.main_category, None);
         assert!(!config.gallery.is_configured());
+    }
+
+    #[test]
+    fn gallery_token_from_the_environment_takes_precedence() {
+        let config: GalleryConfig = serde_json::from_str(r#"{ "token": " file " }"#).unwrap();
+
+        assert_eq!(config.token(Some("env")).as_deref(), Some("env"));
+        assert_eq!(config.token(Some("")).as_deref(), Some("file"));
+        assert_eq!(config.token(None).as_deref(), Some("file"));
+        assert_eq!(GalleryConfig::default().token(None), None);
     }
 
     #[test]
