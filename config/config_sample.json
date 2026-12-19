@@ -12,15 +12,18 @@
         "leaveEmoji": "arrow_left_red",
         "discordChannelIDs": ["296530538855137282"]
     },
-    "birthdays": { 
-        "discordChannelIDs": []
-    },
-    "leet": { 
-        "discordChannelIDs": []
+    "leet": {
+        "time": "13:37"
     },
     "offtopic": {
         "allowedRoles": [],
         "mainCategory": "",
         "archiveCategory": ""
+    },
+    "gallery": {
+        "url": "https://gruppe-adler.de/api/v1/gallery",
+        "token": "",
+        "discordChannelIDs": [],
+        "allowedRoles": []
     }
 }

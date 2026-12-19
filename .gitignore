@@ -1,6 +1,8 @@
-node_modules/
-dist/
-config/config.json
+/target/
+# they contain secrets
+config/*.json
+!config/config_sample.json
+/gallery-export/
+# contains personal data, left over from older versions
 config/birthdays.json
-config/leetRankings.json 
 .history

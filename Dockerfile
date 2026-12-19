@@ -1,36 +1,21 @@
-FROM node:16-alpine as builder
+FROM rust:1.100-alpine AS builder
 
-# Create app directory
-WORKDIR /usr/src/app
+WORKDIR /build
 
-# Install app dependencies
-# A wildcard is used to ensure both package.json AND package-lock.json are copied
-# where available (npm@5+)
-COPY package*.json ./
-
-# Install node_modules
-RUN npm ci
-
-# Bundle app source
 COPY . .
 
-RUN npm run build
+RUN cargo build --release --locked
 
-FROM node:16-alpine
 
-# Create app directory
+FROM alpine:3.25
+
+# same folder as in the Node.js version, so that the config volume can stay as it is
 WORKDIR /usr/src/app
 
-# Install app dependencies
-# A wildcard is used to ensure both package.json AND package-lock.json are copied
-# where available (npm@5+)
-COPY package*.json ./
-
-# Install node_modules
-RUN npm ci --only-production
-
-COPY --from=builder /usr/src/app/dist/ ./dist/
+COPY --from=builder /build/target/release/blechadler /usr/local/bin/
 
 VOLUME "/usr/src/app/config"
 
-ENTRYPOINT [ "npm", "start" ]
+USER nobody
+
+ENTRYPOINT [ "blechadler" ]
