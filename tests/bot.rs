@@ -207,6 +207,7 @@ async fn registers_all_commands() {
         names,
         [
             ("leet", Some(1)),
+            ("Leet-Zeit anzeigen", Some(3)),
             ("ts", Some(1)),
             ("offtopic", Some(1)),
             ("Zur Galerie hinzufügen", Some(3)),
@@ -220,7 +221,28 @@ async fn leet_answers_with_timestamp() {
     let options = json!([{ "name": "snowflake", "type": 3, "value": "175928847299117063" }]);
     test.command("70", &[], "leet", options).await;
 
-    assert!(text(&test.answer().await).contains("<t:1462015105:T>"));
+    assert_eq!(text(&test.answer().await), "`13:18:25.796` · 30.04.2016");
+}
+
+#[tokio::test]
+async fn leet_of_a_message_shows_the_author_without_a_ping() {
+    let test = Test::start().await;
+    let message = json!({
+        "id": "175928847299117063", "channel_id": "70", "type": 0, "content": "1337",
+        "author": user("61", "author"), "attachments": [], "embeds": [], "mentions": [],
+        "mention_roles": [], "mention_everyone": false, "pinned": false, "tts": false,
+        "timestamp": "2016-04-30T11:18:25.796000+00:00", "edited_timestamp": null,
+        "components": [], "flags": 0,
+    });
+    let data = json!({
+        "id": "200", "type": 3, "name": "Leet-Zeit anzeigen", "target_id": "175928847299117063",
+        "resolved": { "messages": { "175928847299117063": message } },
+    });
+    test.interaction(2, "70", &[], data).await;
+
+    let answer = test.answer().await;
+    assert_eq!(text(&answer), "`13:18:25.796` · 30.04.2016 · <@61>");
+    assert_eq!(answer["data"]["allowed_mentions"]["parse"], json!([]));
 }
 
 #[tokio::test]

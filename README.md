@@ -4,7 +4,8 @@ Discord bot of Gruppe Adler, written in Rust.
 
 - `/ts` shows who is on the TeamSpeak server. The bot also announces who joins and leaves.
 - `/offtopic` creates, edits, archives and sorts offtopic channels.
-- `/leet` shows when a message was sent, down to the millisecond.
+- `/leet` shows when a message was sent, down to the millisecond, and how far away from 13:37 that was.
+  Also available with a right click on a message > Apps > **Leet-Zeit anzeigen**.
 - Right click on a message > Apps > **Zur Galerie hinzufügen** adds its images and YouTube videos to the
   [gallery](https://gruppe-adler.de/ueber-uns/eindruecke) on the homepage.
 

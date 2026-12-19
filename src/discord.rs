@@ -12,7 +12,7 @@ use twilight_http::{Client, client::InteractionClient};
 use twilight_model::{
     application::interaction::{Interaction, modal::ModalInteractionComponent},
     channel::message::{
-        Component, MessageFlags,
+        AllowedMentions, Component, MessageFlags,
         component::{TextInput, TextInputStyle},
     },
     guild::PartialMember,
@@ -81,6 +81,7 @@ impl Responder {
 
     async fn respond_with_message(&self, content: &str, ephemeral: bool) -> anyhow::Result<()> {
         let data = InteractionResponseData {
+            allowed_mentions: Some(AllowedMentions::default()), // nobody
             content: Some(content.to_owned()),
             flags: ephemeral.then_some(MessageFlags::EPHEMERAL),
             ..Default::default()

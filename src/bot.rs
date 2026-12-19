@@ -38,7 +38,11 @@ pub struct Bot {
 
 impl Bot {
     pub fn commands(&self) -> Vec<Command> {
-        let mut commands = vec![leet::command(), teamspeak::command()];
+        let mut commands = vec![
+            leet::command(),
+            leet::message_command(),
+            teamspeak::command(),
+        ];
         if self.offtopic.is_some() {
             commands.push(offtopic::command());
         }
@@ -94,6 +98,7 @@ impl Bot {
 
         match (data.name.as_str(), &self.offtopic, &self.gallery) {
             (leet::NAME, ..) => leet::run(data, responder).await,
+            (leet::MESSAGE_NAME, ..) => leet::run_for_message(data, responder).await,
             (teamspeak::NAME, ..) => {
                 teamspeak::run(
                     &self.config.teamspeak,
