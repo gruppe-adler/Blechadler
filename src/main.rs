@@ -1,8 +1,16 @@
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    env,
+    io::{Write as _, stdin, stdout},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{Context as _, anyhow};
+use anyhow::{Context as _, anyhow, bail};
 use blechadler::{
     bot::Bot,
+    bulk,
     commands::{gallery::Gallery, offtopic::Offtopic, teamspeak::announce},
     config::Config,
     gallery::GalleryClient,
@@ -39,15 +47,51 @@ async fn main() -> ExitCode {
 async fn run() -> anyhow::Result<()> {
     let path = env::var_os("BLECHADLER_CONFIG").map_or(DEFAULT_CONFIG_PATH.into(), PathBuf::from);
     let config = Config::load(&path)?;
-    if env::args().nth(1).as_deref() == Some("--check-config") {
-        println!("{} ist in Ordnung", path.display());
-        return Ok(());
-    }
-
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow!("crypto provider is already installed"))?;
 
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => run_bot(config).await,
+        ["--check-config"] => {
+            println!("{} ist in Ordnung", path.display());
+            Ok(())
+        }
+        ["--gallery-export", folder] => {
+            let http = Client::new(config.token.clone());
+            let client = gallery_client(&config)?.context("gallery token is not set")?;
+            bulk::export(&http, &client, &config, Path::new(folder)).await
+        }
+        ["--gallery-import", folder, selection] => {
+            let client = gallery_client(&config)?.context("gallery token is not set")?;
+            let selection = bulk::Selection::load(Path::new(folder), Path::new(selection))?;
+            if !confirm(&format!(
+                "{} Bilder und Videos auf {} veröffentlichen?",
+                selection.len(),
+                config.gallery.url
+            ))? {
+                println!("Abgebrochen, es wurde nichts hochgeladen.");
+                return Ok(());
+            }
+            selection.upload(&client).await
+        }
+        _ => bail!(
+            "unknown arguments, possible are: --check-config, --gallery-export <folder>, \
+            --gallery-import <folder> <selection>"
+        ),
+    }
+}
+
+fn confirm(question: &str) -> anyhow::Result<bool> {
+    print!("{question} [j/N] ");
+    stdout().flush()?;
+    let mut answer = String::new();
+    stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "j" | "J" | "ja"))
+}
+
+async fn run_bot(config: Config) -> anyhow::Result<()> {
     let token = config.token.clone();
     let bot = Arc::new(create_bot(config));
     bot.register_commands().await?;
@@ -91,22 +135,30 @@ fn create_bot(config: Config) -> Bot {
     }
 }
 
+/// Returns None, if there is no token
+fn gallery_client(config: &Config) -> anyhow::Result<Option<GalleryClient>> {
+    let token_from_env = env::var("GALLERY_TOKEN").ok();
+    let Some(token) = config.gallery.token(token_from_env.as_deref()) else {
+        return Ok(None);
+    };
+    if !config.gallery.token.is_empty() && config.gallery.token.trim() != token {
+        warn!("GALLERY_TOKEN is used instead of the different token in the config file");
+    }
+    GalleryClient::new(&config.gallery.url, &token, GALLERY_RETRY_DELAY).map(Some)
+}
+
 /// Without a working gallery, everything else should still work
 fn create_gallery(config: &Config) -> Option<Gallery> {
     if !config.gallery.is_configured() {
         info!("gallery is disabled, because no channels and roles are configured");
         return None;
     }
-    let token_from_env = env::var("GALLERY_TOKEN").ok();
-    let Some(token) = config.gallery.token(token_from_env.as_deref()) else {
-        error!("gallery is disabled, because its token is not set");
-        return None;
-    };
-    if !config.gallery.token.is_empty() && config.gallery.token.trim() != token {
-        warn!("GALLERY_TOKEN is used instead of the different token in the config file");
-    }
-    match GalleryClient::new(&config.gallery.url, &token, GALLERY_RETRY_DELAY) {
-        Ok(client) => Some(Gallery::new(client, config.guild_id, &config.gallery)),
+    match gallery_client(config) {
+        Ok(Some(client)) => Some(Gallery::new(client, config.guild_id, &config.gallery)),
+        Ok(None) => {
+            error!("gallery is disabled, because its token is not set");
+            None
+        }
         Err(error) => {
             error!(?error, "gallery is disabled");
             None

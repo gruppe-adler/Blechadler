@@ -15,12 +15,9 @@ use twilight_model::{
         command::{Command, CommandType},
         interaction::application_command::CommandData,
     },
-    channel::{
-        Attachment, Message,
-        message::{
-            Component,
-            component::{SelectMenuType, TextInputStyle},
-        },
+    channel::message::{
+        Component,
+        component::{SelectMenuType, TextInputStyle},
     },
     guild::PartialMember,
     id::{
@@ -40,11 +37,8 @@ use crate::{
         MAX_MESSAGE_LENGTH, ModalFields, Responder, TextField, UserError, escape_markdown,
         has_any_role, truncate,
     },
-    gallery::{
-        Added, Fields, GalleryClient, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
-        MAX_TEXT_LENGTH, Size, UploadError,
-    },
-    youtube::find_video_ids,
+    gallery::{Added, Fields, GalleryClient, MAX_TEXT_LENGTH, Size, UploadError},
+    item::{Item, find_items},
 };
 
 pub const NAME: &str = "Zur Galerie hinzufügen";
@@ -61,35 +55,6 @@ const MAX_ITEMS: usize = 25;
 /// Opening a modal has to happen within three seconds
 const NICKNAME_TIMEOUT: Duration = Duration::from_millis(1500);
 const MODAL_LIFETIME: Duration = Duration::from_secs(60 * 60);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Item {
-    Image {
-        source: String,
-        filename: String,
-        content_type: &'static str,
-        url: String,
-    },
-    Video {
-        source: String,
-        id: String,
-    },
-}
-
-impl Item {
-    fn source(&self) -> &str {
-        match self {
-            Self::Image { source, .. } | Self::Video { source, .. } => source,
-        }
-    }
-
-    fn name(&self) -> String {
-        match self {
-            Self::Image { filename, .. } => filename.clone(),
-            Self::Video { id, .. } => format!("YouTube-Video {id}"),
-        }
-    }
-}
 
 /// An opened modal. Its answer contains only the inputs, but not the message.
 struct Pending {
@@ -162,7 +127,8 @@ impl Gallery {
             .and_then(|(id, resolved)| resolved.messages.get(&id.cast()))
             .ok_or_else(|| anyhow!("message is missing"))?;
 
-        let items = find_items(message);
+        let mut items = find_items(message);
+        items.truncate(MAX_ITEMS);
         if items.is_empty() {
             return Err(UserError::new(
                 "Hier gibt es nichts für die Galerie 🤔 Es gehen JPEG-, PNG- und WebP-Bilder bis 40 MB \
@@ -171,7 +137,10 @@ impl Gallery {
             .into());
         }
 
-        let author = self.nickname(http, &message.author).await;
+        let author = nickname(http, self.guild_id, &message.author);
+        let author = tokio::time::timeout(NICKNAME_TIMEOUT, author)
+            .await
+            .unwrap_or_else(|_| message.author.name.clone());
         let modal = modal_components(&items, &author);
 
         let key = interaction_id.to_string();
@@ -185,28 +154,6 @@ impl Gallery {
             },
         );
         responder.modal(custom_id, NAME, modal).await
-    }
-
-    /// Falls back to the username and not to the display name, because that's often a real name
-    async fn nickname(&self, http: &Client, user: &User) -> String {
-        let request = async {
-            anyhow::Ok(
-                http.guild_member(self.guild_id, user.id)
-                    .await?
-                    .model()
-                    .await?
-                    .nick,
-            )
-        };
-        match tokio::time::timeout(NICKNAME_TIMEOUT, request).await {
-            Ok(Ok(nickname)) => nickname,
-            Ok(Err(error)) => {
-                info!(?error, "could not load nickname");
-                None
-            }
-            Err(_) => None,
-        }
-        .unwrap_or_else(|| user.name.clone())
     }
 
     fn remember(&self, key: String, pending: Pending) {
@@ -310,34 +257,25 @@ impl Gallery {
     }
 }
 
-fn supported_type(attachment: &Attachment) -> Option<&'static str> {
-    let content_type = attachment.content_type.as_deref()?;
-    let content_type = content_type.split(';').next()?.trim();
-    IMAGE_TYPES
-        .into_iter()
-        .find(|supported| supported.eq_ignore_ascii_case(content_type))
-}
-
-fn find_items(message: &Message) -> Vec<Item> {
-    let images = message.attachments.iter().filter_map(|attachment| {
-        let pixels = attachment.width.unwrap_or(0) * attachment.height.unwrap_or(0);
-        if attachment.size > MAX_IMAGE_BYTES || pixels > MAX_IMAGE_PIXELS {
-            return None;
-        }
-        Some(Item::Image {
-            source: format!("discord:{}", attachment.id),
-            filename: attachment.filename.clone(),
-            content_type: supported_type(attachment)?,
-            url: attachment.url.clone(),
+/// The name on the server, which the gallery shows as author.
+/// Falls back to the username and not to the display name, because that's often a real name.
+pub async fn nickname(http: &Client, guild_id: Id<GuildMarker>, user: &User) -> String {
+    let request = async {
+        anyhow::Ok(
+            http.guild_member(guild_id, user.id)
+                .await?
+                .model()
+                .await?
+                .nick,
+        )
+    };
+    request
+        .await
+        .unwrap_or_else(|error| {
+            info!(%error, "could not load nickname");
+            None
         })
-    });
-    let videos = find_video_ids(&message.content)
-        .into_iter()
-        .map(|id| Item::Video {
-            source: format!("discord:{}:{id}", message.id),
-            id,
-        });
-    images.chain(videos).take(MAX_ITEMS).collect()
+        .unwrap_or_else(|| user.name.clone())
 }
 
 fn modal_components(items: &[Item], author: &str) -> Vec<Component> {

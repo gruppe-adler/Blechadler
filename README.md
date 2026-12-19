@@ -29,6 +29,23 @@ Without channels, roles and token the gallery is disabled. `/offtopic` is disabl
 
 `RUST_LOG=blechadler=debug` shows more logs.
 
+## Importing older posts
+
+Everything which was posted in the gallery channels before can be imported once. This runs on any computer, next to the
+running bot. Threads are not included.
+
+1. Turn on the **Message Content Intent** of the bot in the [Developer Portal](https://discord.com/developers/applications).
+   Otherwise Discord hides the attachments. It isn't needed for anything else, so turn it off again afterwards.
+   The bot also needs the permissions to view the channels and to read their history.
+2. `cargo run -- --gallery-export gallery-export` downloads everything to the folder `gallery-export`. If it was
+   interrupted, start it again.
+3. Open `gallery-export/index.html`, choose what should be published, and save the selection.
+4. `cargo run -- --gallery-import gallery-export ~/Downloads/galerie-auswahl.json` shows the address and asks before it
+   uploads. It can be repeated, because nothing is added twice. But things which were deleted on the homepage in the
+   meantime are added again.
+
+Use `BLECHADLER_CONFIG=config/production.json` to do this with another config than the one for development.
+
 ## Development
 
 ```sh

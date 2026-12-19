@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Galerie – Bilder aus Discord auswählen</title>
+<style>
+    :root { color-scheme: dark; --accent: #d18d1f; --ok: #6a6; --no: #8f1167; --panel: #242323; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #121111; color: #ddd; font: 16px/1.4 "Source Sans 3", system-ui, sans-serif; }
+    button, select, input { font: inherit; color: inherit; background: #383636; border: 1px solid transparent; border-radius: .25rem; padding: .4rem .7rem; }
+    button { cursor: pointer; }
+    button:hover { background: #4a4747; }
+    button.primary { background: var(--accent); color: #111; font-weight: bold; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; padding: .7rem 1rem; background: #000; }
+    header h1 { font-size: 1.1rem; margin: 0; }
+    header .space { flex: 1; }
+    #help { padding: .7rem 1rem 0; margin: 0; color: #aaa; max-width: 75rem; }
+    kbd { background: #383636; border-radius: .2rem; padding: 0 .35rem; color: #eee; }
+    #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .75rem; padding: 1rem; }
+    .tile { position: relative; background: var(--panel); border-radius: .25rem; overflow: hidden; outline: 3px solid transparent; }
+    .tile.yes { outline-color: var(--ok); }
+    .tile.no img { opacity: .25; }
+    .tile .pic { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; aspect-ratio: 16/9; background: #000; }
+    .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .tile .bar { display: flex; gap: .35rem; padding: .4rem; align-items: center; }
+    .tile .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; color: #aaa; }
+    .yes .take, #take.on { background: var(--ok); color: #111; }
+    .no .drop, #drop.on { background: var(--no); color: #fff; }
+    #empty { padding: 3rem; text-align: center; color: #999; }
+    dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; border: 0; padding: 0; background: #0b0b0b; color: inherit; }
+    dialog[open] { display: grid; grid-template-columns: 1fr 20rem; }
+    #stage { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; padding: 1rem; height: 100vh; }
+    #stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    #side { background: var(--panel); padding: 1rem; display: flex; flex-direction: column; gap: .8rem; overflow: auto; height: 100vh; }
+    #side label { display: grid; gap: .2rem; font-size: .9rem; color: #aaa; }
+    #side input { width: 100%; color: #fff; }
+    a { color: var(--accent); }
+    [hidden] { display: none !important; }
+    .row { display: flex; gap: .4rem; }
+    .row > button { flex: 1; }
+    #sizes button[aria-pressed=true] { background: #fff; color: #222; }
+    .small { font-size: .85rem; color: #999; overflow-wrap: anywhere; }
+    @media (max-width: 800px) { dialog[open] { grid-template-columns: 1fr; grid-template-rows: 45vh 1fr; } #stage, #side { height: auto; } }
+</style>
+</head>
+<body>
+<header>
+    <h1>Bilder aus Discord auswählen</h1>
+    <span id="count" role="status"></span>
+    <span class="space"></span>
+    <select id="state" aria-label="Status">
+        <option value="all">Alle</option>
+        <option value="open">Noch offen</option>
+        <option value="yes">Ausgewählt</option>
+        <option value="no">Aussortiert</option>
+    </select>
+    <select id="year" aria-label="Jahr"></select>
+    <button id="import">Laden…</button>
+    <button id="export" class="primary">Auswahl speichern</button>
+    <input type="file" id="file" accept=".json" hidden>
+</header>
+<p id="help">
+    Klick auf ein Bild öffnet es groß. Dort: <kbd>Enter</kbd> nehmen und weiter, <kbd>X</kbd> aussortieren und weiter, <kbd>←</kbd> <kbd>→</kbd> blättern,
+    <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Größe, <kbd>T</kbd> Titel, <kbd>Esc</kbd> zurück.
+    Alles wird laufend in diesem Browser gemerkt. Am Ende „Auswahl speichern“ klicken.
+</p>
+<main id="grid"></main>
+<p id="empty" hidden>Hier ist nichts (mehr).</p>
+
+<dialog id="view" aria-label="Bild ansehen">
+    <div id="stage"><img id="big" alt=""></div>
+    <div id="side">
+        <div class="row"><button id="prev" aria-label="Vorheriges">←</button><button id="next" aria-label="Nächstes">→</button><button id="close">Schließen</button></div>
+        <div id="pos" class="small"></div>
+        <div class="row"><button id="take">Nehmen</button><button id="drop">Aussortieren</button></div>
+        <div class="row" id="sizes" role="group" aria-label="Größe"><button data-size="full">1 Voll</button><button data-size="half">2 Halb</button><button data-size="third">3 Drittel</button></div>
+        <label>Titel <input id="title" maxlength="200"></label>
+        <label id="authorLabel">Autor (keine echten Namen!) <input id="author" maxlength="200" list="authors"></label>
+        <datalist id="authors"></datalist>
+        <p id="video" class="small">Bei Videos zeigt die Homepage den YouTube-Kanal und ohne Titel den Titel von YouTube.</p>
+        <div id="info" class="small"></div>
+        <div class="small"><a id="link" target="_blank" rel="noopener">Nachricht in Discord</a> <a id="youtube" target="_blank" rel="noopener">Auf YouTube ansehen</a></div>
+    </div>
+</dialog>
+
+<script src="data.js"></script>
+<script>
+'use strict';
+const KEY = 'blechadler-gallery-selection';
+const $ = id => document.getElementById(id);
+const bySource = new Map(window.ITEMS.map(i => [i.source, i]));
+
+// only what was decided or entered: { [source]: { state, size, title, author } }
+let choices = {};
+try { choices = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* start empty */ }
+
+let list = [];
+let pos = 0;
+
+const choice = item => choices[item.source] || {};
+const isVideo = item => item.media.type === 'video';
+const yearOf = item => item.createdAt.slice(0, 4);
+const authorOf = item => choice(item).author ?? item.author;
+const url = item => isVideo(item) ? `https://i.ytimg.com/vi/${item.media.id}/hqdefault.jpg` : item.media.file;
+
+function change (item, values) {
+    choices[item.source] = { ...choice(item), ...values };
+    try {
+        localStorage.setItem(KEY, JSON.stringify(choices));
+    } catch {
+        alert('Der Browser kann die Auswahl nicht merken. Bitte regelmäßig „Auswahl speichern“ klicken.');
+    }
+    count();
+}
+
+function count () {
+    const states = window.ITEMS.map(i => choice(i).state);
+    const yes = states.filter(s => s === 'yes').length;
+    const open = states.filter(s => !s).length;
+    $('count').textContent = `${yes} ausgewählt, ${open} offen`;
+}
+
+function paint (tile, item) {
+    const state = choice(item).state;
+    tile.classList.toggle('yes', state === 'yes');
+    tile.classList.toggle('no', state === 'no');
+    tile.querySelector('.take').setAttribute('aria-pressed', state === 'yes');
+    tile.querySelector('.drop').setAttribute('aria-pressed', state === 'no');
+    tile.querySelector('.name').textContent = [yearOf(item), isVideo(item) ? '' : authorOf(item), choice(item).title || item.name].filter(Boolean).join(' · ');
+}
+
+const toggle = (item, state) => change(item, { state: choice(item).state === state ? undefined : state });
+
+function button (className, text, label, onClick) {
+    const b = document.createElement('button');
+    b.className = className;
+    b.textContent = text;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.addEventListener('click', onClick);
+    return b;
+}
+
+function render () {
+    const state = $('state').value;
+    const year = $('year').value;
+
+    list = window.ITEMS.filter(item => {
+        const s = choice(item).state;
+        if (state === 'open' ? s : state !== 'all' && s !== state) return false;
+        return year === 'all' || yearOf(item) === year;
+    });
+
+    $('grid').replaceChildren(...list.map((item, i) => {
+        const tile = document.createElement('div');
+        tile.className = 'tile';
+        const pic = button('pic', '', `Groß ansehen: ${item.name}`, () => open(i));
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = url(item);
+        pic.append(img);
+        const bar = document.createElement('div');
+        bar.className = 'bar';
+        const name = document.createElement('span');
+        name.className = 'name';
+        name.title = item.name;
+        bar.append(name,
+            button('take', '✓', 'Nehmen', () => { toggle(item, 'yes'); paint(tile, item); }),
+            button('drop', '✕', 'Aussortieren', () => { toggle(item, 'no'); paint(tile, item); }));
+        tile.append(pic, bar);
+        paint(tile, item);
+        return tile;
+    }));
+    $('empty').hidden = list.length > 0;
+    count();
+}
+
+function fillYears () {
+    const current = $('year').value || 'all';
+    const years = [...new Set(window.ITEMS.map(yearOf))].sort();
+    $('year').replaceChildren(new Option('Alle Jahre', 'all'), ...years.map(y => new Option(y, y)));
+    $('year').value = current;
+    if ($('year').selectedIndex < 0) $('year').value = 'all';
+}
+
+function show () {
+    const item = list[pos];
+    const c = choice(item);
+    $('big').src = url(item);
+    $('pos').textContent = `Bild ${pos + 1} von ${list.length}`;
+    $('take').classList.toggle('on', c.state === 'yes');
+    $('drop').classList.toggle('on', c.state === 'no');
+    for (const b of $('sizes').children) b.setAttribute('aria-pressed', b.dataset.size === (c.size || 'half'));
+    $('title').value = c.title || '';
+    $('author').value = authorOf(item);
+    $('authorLabel').hidden = isVideo(item);
+    $('video').hidden = $('youtube').hidden = !isVideo(item);
+    $('youtube').href = isVideo(item) ? `https://www.youtube.com/watch?v=${item.media.id}` : '';
+    $('link').href = item.link;
+    $('authors').replaceChildren(...[...new Set(window.ITEMS.map(authorOf).filter(Boolean))].sort().map(a => new Option(a, a)));
+    $('info').textContent = `${item.name}, ${new Date(item.createdAt).toLocaleString('de-DE')}`;
+    // load the neighbour already, so going through them is quick
+    if (list[pos + 1]) new Image().src = url(list[pos + 1]);
+}
+
+function open (i) {
+    pos = i;
+    $('view').showModal();
+    show();
+    $('take').focus();
+}
+
+function go (offset) {
+    pos = Math.min(Math.max(pos + offset, 0), list.length - 1);
+    show();
+}
+
+function decide (state) {
+    change(list[pos], { state });
+    if (pos === list.length - 1) show();
+    else go(1);
+}
+
+$('prev').onclick = () => go(-1);
+$('next').onclick = () => go(1);
+$('close').onclick = () => $('view').close();
+$('take').onclick = () => { toggle(list[pos], 'yes'); show(); };
+$('drop').onclick = () => { toggle(list[pos], 'no'); show(); };
+for (const b of $('sizes').children) b.onclick = () => { change(list[pos], { size: b.dataset.size }); show(); };
+$('title').oninput = e => change(list[pos], { title: e.target.value });
+$('author').oninput = e => change(list[pos], { author: e.target.value });
+$('view').addEventListener('close', () => {
+    const source = list[pos]?.source;
+    render();
+    const i = list.findIndex(item => item.source === source);
+    if (i >= 0) $('grid').children[i].scrollIntoView({ block: 'center' });
+});
+
+$('view').addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && e.key === 'Enter') return;
+    const typing = e.target.tagName === 'INPUT';
+    if (typing) {
+        // Enter leaves the field, so the next Enter takes the image
+        if (e.key === 'Enter') { e.preventDefault(); $('take').focus(); }
+        return;
+    }
+    const keys = {
+        Enter: () => decide('yes'),
+        x: () => decide('no'),
+        ArrowLeft: () => go(-1),
+        ArrowRight: () => go(1),
+        t: () => $('title').focus()
+    };
+    const size = { 1: 'full', 2: 'half', 3: 'third' }[e.key];
+    const action = size ? () => { change(list[pos], { size }); show(); } : keys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    // Enter on the other buttons keeps pressing that button
+    if (!action || (e.key === 'Enter' && e.target.tagName === 'BUTTON' && e.target.id !== 'take')) return;
+    e.preventDefault();
+    action();
+});
+
+$('state').onchange = $('year').onchange = render;
+
+$('export').onclick = () => {
+    const items = window.ITEMS.filter(i => choice(i).state === 'yes').map(item => {
+        const c = choice(item);
+        return { source: item.source, title: (c.title || '').trim(), author: authorOf(item).trim(), size: c.size || 'half' };
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, items, choices }, null, 2)], { type: 'application/json' }));
+    a.download = 'galerie-auswahl.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+
+$('import').onclick = () => $('file').click();
+$('file').onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+        const loaded = JSON.parse(await file.text()).choices;
+        if (typeof loaded !== 'object' || loaded === null) throw new Error('no choices');
+        if (Object.keys(choices).length > 0 && !confirm('Aktuelle Auswahl durch die Datei ersetzen?')) return;
+        choices = Object.fromEntries(Object.entries(loaded).filter(([source]) => bySource.has(source)));
+        localStorage.setItem(KEY, JSON.stringify(choices));
+        render();
+    } catch {
+        alert('Das ist keine gespeicherte Auswahl.');
+    }
+};
+
+fillYears();
+render();
+</script>
+</body>
+</html>

@@ -23,7 +23,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// The server processes one image at a time, so it can take a while until it's our turn
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Size {
     Full,
