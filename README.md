@@ -63,7 +63,7 @@ The tests use fake servers, so they need neither Discord nor TeamSpeak.
 
 ## Deployment
 
-Every push to `rewrite` publishes `gruppeadler/blechadler:rewrite` after all checks have passed, and watchtower
+Every push to `main` publishes `gruppeadler/blechadler:latest` after all checks have passed, and watchtower
 then updates the running container. Each image is also tagged with its commit, which can be used to go back.
 
 When the bot stops, it waits up to a minute for running commands. Docker and watchtower kill it after ten seconds, which can

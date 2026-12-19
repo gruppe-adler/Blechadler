@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [rewrite]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -55,25 +55,25 @@ jobs:
         with:
           context: .
           load: true
-          tags: ${{ env.IMAGE }}:rewrite
+          tags: ${{ env.IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Check that the image starts
         run: >
           docker run --rm
           -v "$PWD/config/config_sample.json:/usr/src/app/config/config.json:ro"
-          "$IMAGE:rewrite" --check-config
+          "$IMAGE:latest" --check-config
       # Pushing deploys the image, because watchtower updates the container.
       # Pull requests, including those of Dependabot, have no access to the secrets.
       - name: Login to DockerHub
-        if: github.ref == 'refs/heads/rewrite'
+        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
       - name: Push image
-        if: github.ref == 'refs/heads/rewrite'
+        if: github.ref == 'refs/heads/main'
         run: |
-          docker tag "$IMAGE:rewrite" "$IMAGE:${GITHUB_SHA::7}"
+          docker tag "$IMAGE:latest" "$IMAGE:${GITHUB_SHA::7}"
           docker push "$IMAGE:${GITHUB_SHA::7}"
-          docker push "$IMAGE:rewrite"
+          docker push "$IMAGE:latest"
