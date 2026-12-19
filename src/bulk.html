@@ -259,7 +259,8 @@ $('view').addEventListener('keydown', e => {
     };
     const size = { 1: 'full', 2: 'half', 3: 'third' }[e.key];
     const action = size ? () => { change(list[pos], { size }); show(); } : keys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    // Enter on the other buttons keeps pressing that button
+    // Enter on links and the other buttons keeps opening or pressing them
+    if (e.key === 'Enter' && e.target.closest('a')) return;
     if (!action || (e.key === 'Enter' && e.target.tagName === 'BUTTON' && e.target.id !== 'take')) return;
     e.preventDefault();
     action();

@@ -25,6 +25,10 @@ The gallery needs:
 `gallery.url` is the address of the API, by default the one of the real homepage. It has to start with `https://`,
 except for `localhost` and `127.0.0.1`, e.g. to test with a local homepage.
 
+Channels made with `/offtopic create` are hidden from `@everyone`, but can be seen with their new role and by the bot.
+Everything else is taken over from the permissions of the category, so roles which are allowed to see the category can
+also see all new channels.
+
 Without channels, roles and token the gallery is disabled. `/offtopic` is disabled without its two categories.
 
 `RUST_LOG=blechadler=debug` shows more logs.
@@ -61,6 +65,10 @@ The tests use fake servers, so they need neither Discord nor TeamSpeak.
 
 Every push to `rewrite` publishes `gruppeadler/blechadler:rewrite` after all checks have passed, and watchtower
 then updates the running container. Each image is also tagged with its commit, which can be used to go back.
+
+When the bot stops, it waits up to a minute for running commands. Docker and watchtower kill it after ten seconds, which can
+interrupt gallery uploads. To prevent that, set `stop_grace_period: 1m` for the container and `--stop-timeout 60s` for
+watchtower.
 
 The container runs as `nobody` (id 65534) and not as root. `config.json` contains secrets, so only this user should be
 able to read it:

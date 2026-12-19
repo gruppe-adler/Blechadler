@@ -75,7 +75,7 @@ impl Test {
                 Duration::from_secs(60),
                 mpsc::channel(1).0,
             ),
-            offtopic: Offtopic::new(config.guild_id, &config.offtopic),
+            offtopic: Offtopic::new(config.guild_id, config.client_id, &config.offtopic),
             gallery: Some(Gallery::new(gallery, config.guild_id, &config.gallery)),
             config,
         };
@@ -176,6 +176,25 @@ impl Test {
                 request.method.as_str() == verb && request.url.path() == format!("/api/v10{route}")
             })
             .map(|request| serde_json::from_slice(&request.body).unwrap_or_default())
+            .collect()
+    }
+
+    async fn allow_deleting(&self) {
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&self.discord)
+            .await;
+    }
+
+    /// The paths of everything the bot tried to delete
+    async fn deleted(&self) -> Vec<String> {
+        self.discord
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "DELETE")
+            .map(|request| request.url.path().to_owned())
             .collect()
     }
 
@@ -393,8 +412,10 @@ async fn new_channel_is_private_from_the_start() {
     let mut category = channel("10", "10", "Offtopic", 0);
     category["parent_id"] = Value::Null;
     category["permission_overwrites"] = json!([
-        { "id": "2", "type": 0, "allow": "1024", "deny": "0" },
-        { "id": "55", "type": 0, "allow": "1024", "deny": "0" },
+        // everyone can see the category, but not mention everyone
+        { "id": "2", "type": 0, "allow": "1024", "deny": "131072" },
+        // can see it and send messages
+        { "id": "55", "type": 0, "allow": "3072", "deny": "0" },
     ]);
     test.discord_answers("GET", "/channels/10", category).await;
     test.discord_answers("POST", "/guilds/2/roles", role("56"))
@@ -429,9 +450,12 @@ async fn new_channel_is_private_from_the_start() {
     assert_eq!(
         channels[0]["permission_overwrites"],
         json!([
-            { "id": "55", "type": 0, "allow": "1024", "deny": "0" },
-            { "id": "2", "type": 0, "allow": "0", "deny": "1024" },
+            { "id": "2", "type": 0, "allow": "0", "deny": "132096" },
+            // can see all offtopic channels
+            { "id": "55", "type": 0, "allow": "3072", "deny": "0" },
             { "id": "56", "type": 0, "allow": "1024", "deny": "0" },
+            // the bot itself
+            { "id": "1", "type": 1, "allow": "1024", "deny": "0" },
         ])
     );
     let members = test.requests("PUT", "/guilds/2/members/60/roles/56").await;
@@ -482,6 +506,140 @@ async fn nothing_is_left_behind_if_the_user_does_not_get_the_role() {
     assert!(test.edited().await.contains("schief gelaufen"));
     assert_eq!(test.requests("DELETE", "/channels/24").await.len(), 1);
     assert_eq!(test.requests("DELETE", "/guilds/2/roles/56").await.len(), 1);
+}
+
+#[tokio::test]
+async fn channel_is_deleted_if_the_answer_of_discord_got_lost() {
+    let test = Test::start().await;
+    let mut category = channel("10", "10", "Offtopic", 0);
+    category["parent_id"] = Value::Null;
+    test.discord_answers("GET", "/channels/10", category).await;
+    test.discord_answers("POST", "/guilds/2/roles", role("56"))
+        .await;
+    // Discord created the channel, but the bot doesn't get to know its id
+    test.discord_answers("POST", "/guilds/2/channels", json!({}))
+        .await;
+    let with_role = |id, parent, role| {
+        let mut channel = channel(id, parent, "games", 0);
+        channel["permission_overwrites"] =
+            json!([{ "id": role, "type": 0, "allow": "1024", "deny": "0" }]);
+        channel
+    };
+    test.discord_answers(
+        "GET",
+        "/guilds/2/channels",
+        json!([
+            channel("20", "10", "games", 0),
+            with_role("21", "10", "57"),
+            with_role("22", "12", "56"),
+            with_role("24", "10", "56"),
+        ]),
+    )
+    .await;
+    test.allow_deleting().await;
+
+    test.submit(
+        &[ADLER],
+        "offtopic-create",
+        &[("channel_name", json!("games"))],
+    )
+    .await;
+
+    assert!(test.edited().await.contains("schief gelaufen"));
+    assert_eq!(
+        test.deleted().await,
+        ["/api/v10/channels/24", "/api/v10/guilds/2/roles/56"]
+    );
+}
+
+#[tokio::test]
+async fn existing_channels_are_never_deleted() {
+    for parent in ["10", "11", "12"] {
+        for subcommand in ["archive", "unarchive", "order", "edit", "submit edit"] {
+            // everything after these steps fails
+            for steps in 0..=4 {
+                let test = Test::start().await;
+                test.allow_deleting().await;
+                let games = channel("20", parent, "games", 3);
+                let all = json!([
+                    games,
+                    channel("21", "10", "a", 2),
+                    channel("22", "11", "b", 1)
+                ]);
+                for (verb, route, body) in [
+                    ("GET", "/channels/20", games.clone()),
+                    ("PATCH", "/channels/20", games.clone()),
+                    ("GET", "/guilds/2/channels", all),
+                    ("PATCH", "/guilds/2/channels", json!(null)),
+                ]
+                .into_iter()
+                .take(steps)
+                {
+                    test.discord_answers(verb, route, body).await;
+                }
+
+                if subcommand == "submit edit" {
+                    let fields = [("channel_name", json!("new")), ("description", json!(""))];
+                    test.submit(&[ADLER], "offtopic-edit:20", &fields).await;
+                } else {
+                    let channel = (subcommand != "order").then_some("20");
+                    test.offtopic(&[ADLER], subcommand, channel).await;
+                }
+
+                assert!(
+                    test.deleted().await.is_empty(),
+                    "{subcommand} in {parent} after {steps} steps"
+                );
+            }
+        }
+    }
+}
+
+/// The moved or edited channel can't be sorted, because loading all channels fails
+#[tokio::test]
+async fn failed_sorting_is_not_reported_as_failure() {
+    let test = Test::start().await;
+    let games = channel("20", "10", "games", 0);
+    test.discord_answers("GET", "/channels/20", games.clone())
+        .await;
+    test.discord_answers("PATCH", "/channels/20", games).await;
+
+    test.offtopic(&[ADLER], "archive", Some("20")).await;
+    assert_eq!(test.edited().await, "Bin fertig 😎");
+
+    let fields = [("channel_name", json!("new")), ("description", json!(""))];
+    test.submit(&[ADLER], "offtopic-edit:20", &fields).await;
+    assert!(test.edited().await.contains("<#20> wurde"));
+}
+
+#[tokio::test]
+async fn only_two_edits_in_ten_minutes() {
+    let test = Test::start().await;
+    for id in ["20", "21"] {
+        let mut games = channel(id, "10", "games", 0);
+        games["topic"] = json!("Spiele");
+        let route = format!("/channels/{id}");
+        test.discord_answers("GET", &route, games.clone()).await;
+        test.discord_answers("PATCH", &route, games).await;
+    }
+    let edit = async |id: &str, name: &str, topic: &str| {
+        let fields = [("channel_name", json!(name)), ("description", json!(topic))];
+        test.submit(&[ADLER], &format!("offtopic-edit:{id}"), &fields)
+            .await;
+        test.edited().await
+    };
+
+    // without a change there is nothing to count
+    assert!(edit("20", "games", "Spiele").await.contains("wurde"));
+    assert!(edit("20", "new", "Spiele").await.contains("wurde"));
+    assert!(edit("20", "games", "").await.contains("wurde"));
+    assert!(edit("20", "new", "Spiele").await.contains("in 10 min"));
+    assert_eq!(
+        test.requests("PATCH", "/channels/20").await,
+        [json!({ "name": "new" }), json!({ "topic": "" })]
+    );
+
+    assert!(edit("21", "new", "Spiele").await.contains("<#21> wurde"));
 }
 
 #[tokio::test]

@@ -1,8 +1,14 @@
 //! Lets members manage the offtopic channels
 
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, anyhow};
+use tokio::time::timeout;
 use tracing::warn;
 use twilight_http::Client;
 use twilight_model::{
@@ -19,7 +25,9 @@ use twilight_model::{
     http::channel_position::Position,
     id::{
         Id,
-        marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
+        marker::{
+            ApplicationMarker, ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker,
+        },
     },
 };
 use twilight_util::builder::command::{ChannelBuilder, CommandBuilder, SubCommandBuilder};
@@ -40,12 +48,20 @@ const DESCRIPTION_FIELD: &str = "description";
 const ROLE_PREFIX: &str = "OT_";
 const DONE: &str = "Bin fertig 😎";
 
-#[derive(Clone)]
+/// Discord allows only this many changes of the name or topic of a channel in `EDIT_PERIOD`
+const MAX_EDITS: usize = 2;
+const EDIT_PERIOD: Duration = Duration::from_secs(10 * 60);
+/// Above this limit the client would repeat the request until Discord accepts it
+const EDIT_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub struct Offtopic {
     guild_id: Id<GuildMarker>,
+    bot_id: Id<UserMarker>,
     allowed_roles: Vec<Id<RoleMarker>>,
     main: Id<ChannelMarker>,
     archive: Id<ChannelMarker>,
+    /// When the channels were edited
+    edits: Mutex<HashMap<Id<ChannelMarker>, Vec<Instant>>>,
 }
 
 pub fn command() -> Command {
@@ -77,12 +93,19 @@ pub fn command() -> Command {
 
 impl Offtopic {
     /// Returns None, if the categories aren't configured
-    pub fn new(guild_id: Id<GuildMarker>, config: &OfftopicConfig) -> Option<Self> {
+    pub fn new(
+        guild_id: Id<GuildMarker>,
+        client_id: Id<ApplicationMarker>,
+        config: &OfftopicConfig,
+    ) -> Option<Self> {
         Some(Self {
             guild_id,
+            // the user of a bot has the same id as its application
+            bot_id: client_id.cast(),
             allowed_roles: config.allowed_roles.clone(),
             main: config.main_category?,
             archive: config.archive_category?,
+            edits: Mutex::default(),
         })
     }
 
@@ -220,7 +243,8 @@ impl Offtopic {
         let channel = match channel {
             Ok(channel) => channel,
             Err(error) => {
-                // otherwise every failed try would leave a role behind
+                // otherwise every failed try would leave a role behind, or even a channel nobody can see
+                self.delete_leftover_channel(http, role.id).await;
                 self.delete_unused_role(http, role.id).await;
                 return Err(error);
             }
@@ -235,10 +259,7 @@ impl Offtopic {
             self.delete_unused_role(http, role.id).await;
             return Err(error.into());
         }
-        // the channel is already usable, so this is no reason to report a failure
-        if let Err(error) = self.order_category(http, self.main).await {
-            warn!(?error, "could not sort the new channel");
-        }
+        self.try_order_category(http, self.main).await;
 
         responder
             .edit(&format!(
@@ -254,7 +275,30 @@ impl Offtopic {
         }
     }
 
-    /// Only people with the role are ever able to see the channel
+    /// Discord can create the channel, although its answer got lost. The role was created just before,
+    /// so a channel which knows it can't be any other one.
+    async fn delete_leftover_channel(&self, http: &Client, role_id: Id<RoleMarker>) {
+        let result = async {
+            let channels = http.guild_channels(self.guild_id).await?.models().await?;
+            let leftover = channels.into_iter().find(|channel| {
+                channel.parent_id == Some(self.main)
+                    && channel
+                        .permission_overwrites
+                        .iter()
+                        .flatten()
+                        .any(|overwrite| overwrite.id == role_id.cast())
+            });
+            if let Some(channel) = leftover {
+                http.delete_channel(channel.id).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = result.await {
+            warn!(?error, "an unused channel could be left over");
+        }
+    }
+
+    /// The channel is never visible for @everyone, not even for a moment
     async fn create_channel(
         &self,
         http: &Client,
@@ -263,7 +307,7 @@ impl Offtopic {
         role_id: Id<RoleMarker>,
     ) -> anyhow::Result<Channel> {
         let category = self.load_channel(http, self.main).await?;
-        let permissions = private_permissions(&category, self.guild_id, role_id);
+        let permissions = private_permissions(&category, self.guild_id, self.bot_id, role_id);
 
         let channel = http
             .create_guild_channel(self.guild_id, name)
@@ -285,6 +329,8 @@ impl Offtopic {
     ) -> anyhow::Result<()> {
         let channel = self.load_channel(http, channel_id).await?;
         self.check_category(&channel)?;
+        // before someone writes a description for nothing
+        self.check_edits(channel_id)?;
 
         let fields = vec![
             TextField {
@@ -318,17 +364,33 @@ impl Offtopic {
         responder: &Responder,
     ) -> anyhow::Result<()> {
         self.check_role(member)?;
-        // Discord allows only two name changes in ten minutes, so this can take a while
         responder.defer(true).await?;
 
         let channel = self.load_channel(http, channel_id).await?;
         let category = self.check_category(&channel)?;
 
-        http.update_channel(channel_id)
-            .name(fields.text(NAME_FIELD))
-            .topic(fields.text(DESCRIPTION_FIELD))
-            .await?;
-        self.order_category(http, category).await?;
+        let name = fields.text(NAME_FIELD);
+        let topic = fields.text(DESCRIPTION_FIELD);
+        let is_renamed = channel.name.as_deref() != Some(name);
+        let has_new_topic = channel.topic.as_deref().unwrap_or_default() != topic;
+
+        if is_renamed || has_new_topic {
+            self.check_edits(channel_id)?;
+            let mut update = http.update_channel(channel_id);
+            if is_renamed {
+                update = update.name(name);
+            }
+            if has_new_topic {
+                update = update.topic(topic);
+            }
+            timeout(EDIT_TIMEOUT, update).await.map_err(|_| {
+                UserError::new(
+                    "Discord lässt mich den Channel gerade nicht ändern 😴 Versuch es in zehn Minuten nochmal.",
+                )
+            })??;
+            self.remember_edit(channel_id);
+        }
+        self.try_order_category(http, category).await;
 
         responder
             .edit(&format!(
@@ -336,6 +398,35 @@ impl Offtopic {
                 **Die Gruppe musst aber selber anpassen!**"
             ))
             .await
+    }
+
+    fn check_edits(&self, channel_id: Id<ChannelMarker>) -> Result<(), UserError> {
+        let mut edits = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
+        edits.retain(|_, times| {
+            times.retain(|time| time.elapsed() < EDIT_PERIOD);
+            !times.is_empty()
+        });
+
+        match edits.get(&channel_id).map(Vec::as_slice) {
+            Some(times @ [oldest, ..]) if times.len() >= MAX_EDITS => {
+                let wait = EDIT_PERIOD.saturating_sub(oldest.elapsed());
+                Err(UserError::new(format!(
+                    "Discord erlaubt nur {MAX_EDITS} Änderungen in zehn Minuten 😴 \
+                    Versuch es in {} min nochmal.",
+                    wait.as_secs().div_ceil(60).max(1)
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn remember_edit(&self, channel_id: Id<ChannelMarker>) {
+        self.edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(channel_id)
+            .or_default()
+            .push(Instant::now());
     }
 
     async fn move_channel(
@@ -361,7 +452,15 @@ impl Offtopic {
 
         // the permissions of the channel stay as they are
         http.update_channel(channel_id).parent_id(Some(to)).await?;
-        self.order_category(http, to).await
+        self.try_order_category(http, to).await;
+        Ok(())
+    }
+
+    /// After another change, which already worked. So this is no reason to report a failure.
+    async fn try_order_category(&self, http: &Client, category: Id<ChannelMarker>) {
+        if let Err(error) = self.order_category(http, category).await {
+            warn!(?error, %category, "could not sort the category");
+        }
     }
 
     async fn order_category(
@@ -450,34 +549,52 @@ fn description_field(value: Option<String>) -> twilight_model::channel::message:
     .into()
 }
 
-/// The permissions of the category, but only people with the role can see the channel
+/// The permissions of the category, but hidden for @everyone and visible for the bot and people with the role.
+/// Other roles which can see the category are meant to see all of its channels.
+/// Without its own permission the bot couldn't edit or archive the channel later.
 fn private_permissions(
     category: &Channel,
     guild_id: Id<GuildMarker>,
+    bot_id: Id<UserMarker>,
     role_id: Id<RoleMarker>,
 ) -> Vec<PermissionOverwrite> {
-    let everyone = guild_id.cast(); // the role @everyone has the id of the server
-    let mut permissions: Vec<_> = category
-        .permission_overwrites
-        .iter()
-        .flatten()
-        .filter(|overwrite| overwrite.id != everyone)
-        .copied()
-        .collect();
+    let mut permissions = category.permission_overwrites.clone().unwrap_or_default();
 
-    permissions.push(PermissionOverwrite {
-        allow: Permissions::empty(),
-        deny: Permissions::VIEW_CHANNEL,
-        id: everyone,
-        kind: PermissionOverwriteType::Role,
-    });
-    permissions.push(PermissionOverwrite {
-        allow: Permissions::VIEW_CHANNEL,
-        deny: Permissions::empty(),
-        id: role_id.cast(),
-        kind: PermissionOverwriteType::Role,
-    });
+    let everyone = guild_id.cast(); // the role @everyone has the id of the server
+    let hidden = overwrite_of(&mut permissions, everyone, PermissionOverwriteType::Role);
+    hidden.allow.remove(Permissions::VIEW_CHANNEL);
+    hidden.deny.insert(Permissions::VIEW_CHANNEL);
+
+    for (id, kind) in [
+        (role_id.cast(), PermissionOverwriteType::Role),
+        (bot_id.cast(), PermissionOverwriteType::Member),
+    ] {
+        let visible = overwrite_of(&mut permissions, id, kind);
+        visible.allow.insert(Permissions::VIEW_CHANNEL);
+        visible.deny.remove(Permissions::VIEW_CHANNEL);
+    }
     permissions
+}
+
+/// The existing overwrite, because there can be only one for each role or member, or else a new one
+fn overwrite_of(
+    permissions: &mut Vec<PermissionOverwrite>,
+    id: Id<GenericMarker>,
+    kind: PermissionOverwriteType,
+) -> &mut PermissionOverwrite {
+    let index = permissions
+        .iter()
+        .position(|overwrite| overwrite.id == id)
+        .unwrap_or_else(|| {
+            permissions.push(PermissionOverwrite {
+                allow: Permissions::empty(),
+                deny: Permissions::empty(),
+                id,
+                kind,
+            });
+            permissions.len() - 1
+        });
+    &mut permissions[index]
 }
 
 /// The new positions of all channels in the category which aren't in alphabetical order

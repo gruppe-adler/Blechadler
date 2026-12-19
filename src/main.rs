@@ -16,7 +16,7 @@ use blechadler::{
     gallery::GalleryClient,
     teamspeak::Teamspeak,
 };
-use tokio::{signal::unix::SignalKind, sync::mpsc};
+use tokio::{signal::unix::SignalKind, sync::mpsc, task::JoinSet, time::sleep};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _};
@@ -26,6 +26,8 @@ use twilight_model::channel::message::AllowedMentions;
 const DEFAULT_CONFIG_PATH: &str = "config/config.json";
 const TEAMSPEAK_RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const GALLERY_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// Docker kills the container earlier, unless its stop timeout is increased
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -121,7 +123,7 @@ fn create_bot(config: Config) -> Bot {
         events,
     ));
 
-    let offtopic = Offtopic::new(config.guild_id, &config.offtopic);
+    let offtopic = Offtopic::new(config.guild_id, config.client_id, &config.offtopic);
     if offtopic.is_none() {
         warn!("offtopic is disabled, because the categories are not configured");
     }
@@ -172,23 +174,75 @@ async fn listen(bot: Arc<Bot>, token: String) -> anyhow::Result<()> {
     let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
     let events = EventTypeFlags::READY | EventTypeFlags::INTERACTION_CREATE;
 
-    loop {
+    let mut commands = JoinSet::new();
+
+    let result = loop {
         let event = tokio::select! {
             event = shard.next_event(events) => event,
-            _ = terminate.recv() => break,
-            _ = tokio::signal::ctrl_c() => break,
+            _ = terminate.recv() => break Ok(()),
+            _ = tokio::signal::ctrl_c() => break Ok(()),
+            // only removes it from the set
+            Some(_) = commands.join_next() => continue,
         };
-        match event.context("Discord closed the connection, is the token correct?")? {
+        let Some(event) = event else {
+            break Err(anyhow!(
+                "Discord closed the connection, is the token correct?"
+            ));
+        };
+        match event {
             Ok(Event::Ready(ready)) => info!(user = ready.user.name, "connected to Discord"),
             Ok(Event::InteractionCreate(interaction)) => {
                 let bot = Arc::clone(&bot);
-                tokio::spawn(async move { bot.handle(interaction.0).await });
+                commands.spawn(async move { bot.handle(interaction.0).await });
             }
             Ok(_) => {}
             Err(error) => warn!(?error, "could not receive event"),
         }
-    }
+    };
 
     info!("shutting down");
-    Ok(())
+    finish(commands, SHUTDOWN_TIMEOUT).await;
+    result
+}
+
+/// Otherwise e.g. a new offtopic channel could be left behind without anyone who can see it
+async fn finish(mut commands: JoinSet<()>, timeout: Duration) {
+    if commands.is_empty() {
+        return;
+    }
+    info!(count = commands.len(), "waiting for running commands");
+
+    let all = async { while commands.join_next().await.is_some() {} };
+    tokio::select! {
+        () = all => {}
+        () = sleep(timeout) => warn!("stopped commands which took too long"),
+        _ = tokio::signal::ctrl_c() => warn!("stopped running commands"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    async fn is_finished(duration: Duration, timeout: Duration) -> bool {
+        let finished = Arc::new(AtomicBool::new(false));
+        let mut commands = JoinSet::new();
+        let command = Arc::clone(&finished);
+        commands.spawn(async move {
+            sleep(duration).await;
+            command.store(true, Ordering::Relaxed);
+        });
+        finish(commands, timeout).await;
+        finished.load(Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn running_commands_are_finished_before_stopping() {
+        let (short, long) = (Duration::from_millis(20), Duration::from_secs(30));
+
+        assert!(is_finished(short, long).await);
+        assert!(!is_finished(long, short).await);
+    }
 }
