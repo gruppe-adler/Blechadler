@@ -18,7 +18,10 @@ The gallery needs:
 - `gallery.allowedRoles`: who can add something, including messages of others
 - the environment variable `GALLERY_TOKEN` with the same value as on the homepage
 
-Without them the gallery is disabled. `/offtopic` is disabled without its two categories.
+`gallery.url` is the address of the API, by default the one of the real homepage. It has to start with `https://`,
+except for `localhost` and `127.0.0.1`, e.g. to test with a local homepage.
+
+Without channels, roles and token the gallery is disabled. `/offtopic` is disabled without its two categories.
 
 `RUST_LOG=blechadler=debug` shows more logs.
 

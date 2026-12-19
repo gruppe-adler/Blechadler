@@ -18,6 +18,7 @@
         "archiveCategory": ""
     },
     "gallery": {
+        "url": "https://gruppe-adler.de/api/v1/gallery",
         "discordChannelIDs": [],
         "allowedRoles": []
     }
