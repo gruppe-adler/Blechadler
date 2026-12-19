@@ -1,6 +1,4 @@
-.git/
-node_modules/
-dist/
-config/config.json
-README.md
-LICENSE
+*
+!Cargo.toml
+!Cargo.lock
+!src/**/*.rs

@@ -1,0 +1,41 @@
+# Blechadler
+
+Discord bot of Gruppe Adler, written in Rust.
+
+- `/ts` shows who is on the TeamSpeak server. The bot also announces who joins and leaves.
+- `/offtopic` creates, edits, archives and sorts offtopic channels.
+- `/leet` shows when a message was sent, down to the millisecond.
+- Right click on a message > Apps > **Zur Galerie hinzufügen** adds its images and YouTube videos to the
+  [gallery](https://gruppe-adler.de/ueber-uns/eindruecke) on the homepage.
+
+## Configuration
+
+Copy `config/config_sample.json` to `config/config.json`. Another path can be set with `BLECHADLER_CONFIG`.
+
+The gallery needs:
+- `gallery.discordChannelIDs`: the channels in which the command works. Their topic should tell that
+  everything posted there can be published on the homepage.
+- `gallery.allowedRoles`: who can add something, including messages of others
+- the environment variable `GALLERY_TOKEN` with the same value as on the homepage
+
+Without them the gallery is disabled. `/offtopic` is disabled without its two categories.
+
+`RUST_LOG=blechadler=debug` shows more logs.
+
+## Development
+
+```sh
+cargo run
+cargo test
+cargo clippy --all-targets
+cargo run -- --check-config
+```
+
+The tests use fake servers, so they need neither Discord nor TeamSpeak.
+
+## Deployment
+
+Every push to `rewrite` publishes `gruppeadler/blechadler:rewrite` after all checks have passed, and watchtower
+then updates the running container. Each image is also tagged with its commit, which can be used to go back.
+
+The container doesn't run as root, so `config.json` has to be readable for everyone.
