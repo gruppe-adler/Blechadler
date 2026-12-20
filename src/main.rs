@@ -200,7 +200,7 @@ async fn listen(bot: Arc<Bot>, token: String) -> anyhow::Result<()> {
         };
         let Some(event) = event else {
             break Err(anyhow!(
-                "Discord closed the connection, is the token correct? reddit.enabled and instagram.enabled also need \
+                "Discord closed the connection, is the token correct? The answers to links also need \
                 the Message Content Intent in the Developer Portal"
             ));
         };

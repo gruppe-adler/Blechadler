@@ -1,4 +1,4 @@
-//! Finds the Reddit and Instagram links in messages
+//! Finds the Reddit, Instagram and X links in messages
 
 use std::ops::Range;
 
@@ -8,6 +8,7 @@ use reqwest::Url;
 pub enum Site {
     Reddit,
     Instagram,
+    X,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +60,9 @@ pub fn parse(url: &Url) -> Option<Link> {
         ("instagram.com" | "m.instagram.com" | "instagr.am", segments) => {
             parse_instagram(url, segments)
         }
+        ("x.com" | "twitter.com" | "mobile.x.com" | "mobile.twitter.com", segments) => {
+            parse_x(segments)
+        }
         (host, segments) if host == "reddit.com" || host.ends_with(".reddit.com") => {
             parse_reddit(segments)
         }
@@ -109,6 +113,22 @@ fn parse_instagram(url: &Url, segments: &[&str]) -> Option<Link> {
         path = format!("{path}?img_index={index}");
     }
     Some(Link::Post(site, path))
+}
+
+/// Profiles are ignored like those of Instagram
+fn parse_x(segments: &[&str]) -> Option<Link> {
+    let (name, kind, id) = match segments {
+        ["i", "web", kind, id, ..] => ("i", *kind, *id),
+        // without a selected picture, because then the others would be missing
+        [name, kind, id, ..] => (*name, *kind, *id),
+        _ => return None,
+    };
+    let is_post = matches!(kind, "status" | "statuses" | "article");
+    let is_number = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    if !is_post || !is_number {
+        return None;
+    }
+    path(Site::X, &[name, kind, id])
 }
 
 /// Returns None, if something could break out of the markdown link
@@ -308,6 +328,29 @@ mod tests {
     }
 
     #[test]
+    fn knows_all_kinds_of_x_links() {
+        for (link, path) in [
+            (
+                "https://x.com/jack_1/status/20?s=20&t=abc",
+                "/jack_1/status/20",
+            ),
+            ("https://www.x.com/jack/status/20/", "/jack/status/20"),
+            ("https://twitter.com/jack/status/20", "/jack/status/20"),
+            (
+                "https://mobile.twitter.com/jack/statuses/20",
+                "/jack/statuses/20",
+            ),
+            ("https://x.com/jack/status/20/photo/2", "/jack/status/20"),
+            ("https://x.com/i/status/20", "/i/status/20"),
+            ("https://x.com/i/web/status/20", "/i/status/20"),
+            ("https://x.com/jack/article/20", "/jack/article/20"),
+        ] {
+            let expected = Link::Post(Site::X, path.to_owned());
+            assert_eq!(parse_str(link), Some(expected), "{link}");
+        }
+    }
+
+    #[test]
     fn ignores_other_links() {
         for link in [
             "https://www.reddit.com/",
@@ -323,6 +366,14 @@ mod tests {
             "https://www.instagram.com/p/a)b/",
             "https://oginstagram.com/p/Ab_12/",
             "https://notinstagram.com/p/Ab_12/",
+            "https://x.com/",
+            "https://x.com/jack",
+            "https://x.com/jack/status/",
+            "https://x.com/jack/status/abc",
+            "https://x.com/i/spaces/123",
+            "https://x.com/a)b/status/20",
+            "https://fixupx.com/jack/status/20",
+            "https://notx.com/jack/status/20",
             "https://vxreddit.com/r/aww/comments/90bu6w",
             "https://notreddit.com/r/aww/comments/90bu6w",
             "https://reddit.com.example.org/r/aww/comments/90bu6w",

@@ -33,5 +33,9 @@
     "instagram": {
         "enabled": false,
         "embedHost": "oginstagram.com"
+    },
+    "x": {
+        "enabled": false,
+        "embedHost": "fixupx.com"
     }
 }

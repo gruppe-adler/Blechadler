@@ -27,6 +27,8 @@ pub struct Config {
     pub reddit: EmbedConfig,
     #[serde(default)]
     pub instagram: EmbedConfig,
+    #[serde(default)]
+    pub x: EmbedConfig,
 }
 
 #[derive(Clone, Deserialize)]
@@ -203,5 +205,6 @@ mod tests {
         assert!(!config.gallery.is_configured());
         assert!(!config.reddit.enabled);
         assert!(!config.instagram.enabled);
+        assert!(!config.x.enabled);
     }
 }

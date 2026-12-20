@@ -49,7 +49,8 @@ impl Test {
                 "url": homepage.uri(), "discordChannelIDs": [GALLERY_CHANNEL], "allowedRoles": [ADLER]
             },
             "reddit": { "enabled": true, "embedHost": "embed.example" },
-            "instagram": { "enabled": true, "embedHost": "insta.example" }
+            "instagram": { "enabled": true, "embedHost": "insta.example" },
+            "x": { "enabled": true, "embedHost": "x.example" }
         }))
         .unwrap();
 
@@ -1211,10 +1212,15 @@ async fn reddit_stops_waiting_if_the_message_is_deleted() {
 }
 
 #[tokio::test]
-async fn reddit_and_instagram_links_are_answered_together() {
+async fn links_of_all_sites_are_answered_together() {
     let test = Test::start().await;
+    test.reply_gets_embeds(json!([
+        { "type": "components" }, { "type": "components" }, { "type": "components" },
+    ]))
+    .await;
     test.message(
-        "https://redd.it/90bu6w https://www.instagram.com/p/Ab_12/?igsh=x&img_index=2",
+        "https://redd.it/90bu6w https://www.instagram.com/p/Ab_12/?igsh=x&img_index=2 \
+        https://x.com/jack/status/20?s=20",
         json!({}),
     )
     .await;
@@ -1224,7 +1230,8 @@ async fn reddit_and_instagram_links_are_answered_together() {
     assert_eq!(
         replies[0]["content"],
         "[Reddit-Vorschau](https://embed.example/comments/90bu6w) von embed.example\n\
-        [Instagram-Vorschau](https://insta.example/p/Ab_12?img_index=2) von insta.example"
+        [Instagram-Vorschau](https://insta.example/p/Ab_12?img_index=2) von insta.example\n\
+        [X-Vorschau](https://x.example/jack/status/20) von x.example"
     );
     assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
 }
@@ -1250,6 +1257,7 @@ async fn links_of_disabled_sites_keep_their_embed() {
     assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
 
     test.bot.config.instagram.enabled = false;
+    test.bot.config.x.enabled = false;
     assert!(EmbedFixer::new(&test.bot.config).is_none());
 }
 

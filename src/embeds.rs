@@ -1,4 +1,4 @@
-//! Answers Reddit and Instagram links with links whose embeds show pictures and videos
+//! Answers Reddit, Instagram and X links with links whose embeds show pictures and videos
 
 use std::{collections::HashSet, time::Duration};
 
@@ -32,7 +32,7 @@ const EMBED_DELAY: Duration = Duration::from_secs(2);
 const EMBED_CHECKS: u32 = 6;
 const DELETE_TRIES: u32 = 4;
 /// The embed sites answer with a normal embed if something went wrong, which starts with one of these
-const EMBED_ERRORS: [&str; 12] = [
+const EMBED_ERRORS: [&str; 17] = [
     // rxddit.com
     "reddit blocked the request",
     "reddit server side error",
@@ -48,12 +48,19 @@ const EMBED_ERRORS: [&str; 12] = [
     "link unavailable",
     "account unavailable",
     "temporarily unavailable",
+    // fixupx.com
+    "sorry, that post doesn't exist",
+    "sorry, we can't embed this post",
+    "sorry, that user",
+    "post failed to load due to an api error",
+    "unknown error occurred, sorry",
 ];
 
 pub struct EmbedFixer {
     /// None, if it's not enabled
     reddit_host: Option<String>,
     instagram_host: Option<String>,
+    x_host: Option<String>,
     /// Between the checks of the embeds, and before trying something again
     delay: Duration,
     answers: Answers,
@@ -72,18 +79,23 @@ impl EmbedFixer {
         let fixer = Self {
             reddit_host: embed_host(&config.reddit, "vxreddit.com"),
             instagram_host: embed_host(&config.instagram, "oginstagram.com"),
+            x_host: embed_host(&config.x, "fixupx.com"),
             delay,
             answers: Answers::default(),
             authors: AuthorLimit::default(),
             tasks: Semaphore::new(MAX_TASKS),
         };
-        (fixer.reddit_host.is_some() || fixer.instagram_host.is_some()).then_some(fixer)
+        [Site::Reddit, Site::Instagram, Site::X]
+            .iter()
+            .any(|site| fixer.host(*site).is_some())
+            .then_some(fixer)
     }
 
     fn host(&self, site: Site) -> Option<&str> {
         match site {
             Site::Reddit => self.reddit_host.as_deref(),
             Site::Instagram => self.instagram_host.as_deref(),
+            Site::X => self.x_host.as_deref(),
         }
     }
 
@@ -519,6 +531,7 @@ fn link_text(site: Site) -> &'static str {
     match site {
         Site::Reddit => "Reddit-Vorschau",
         Site::Instagram => "Instagram-Vorschau",
+        Site::X => "X-Vorschau",
     }
 }
 
@@ -588,6 +601,7 @@ mod tests {
             r#"{ "type": "link", "title": "Reddit blocked the request." }"#,
             r#"{ "type": "link", "title": "vxReddit", "description": "Failed to get data from Reddit" }"#,
             r#"{ "type": "article", "title": "Post unavailable", "description": "This post" }"#,
+            r#"{ "type": "link", "title": "FixupX", "description": "Sorry, that post doesn't exist :(" }"#,
         ] {
             assert!(!check(error), "{error}");
         }
