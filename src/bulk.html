@@ -89,6 +89,7 @@
 <script>
 'use strict';
 const KEY = 'blechadler-gallery-selection';
+const DEFAULT_SIZE = 'full';
 const $ = id => document.getElementById(id);
 const bySource = new Map(window.ITEMS.map(i => [i.source, i]));
 
@@ -194,7 +195,7 @@ function show () {
     $('pos').textContent = `Bild ${pos + 1} von ${list.length}`;
     $('take').classList.toggle('on', c.state === 'yes');
     $('drop').classList.toggle('on', c.state === 'no');
-    for (const b of $('sizes').children) b.setAttribute('aria-pressed', b.dataset.size === (c.size || 'half'));
+    for (const b of $('sizes').children) b.setAttribute('aria-pressed', b.dataset.size === (c.size || DEFAULT_SIZE));
     $('title').value = c.title || '';
     $('author').value = authorOf(item);
     $('authorLabel').hidden = isVideo(item);
@@ -271,7 +272,7 @@ $('state').onchange = $('year').onchange = render;
 $('export').onclick = () => {
     const items = window.ITEMS.filter(i => choice(i).state === 'yes').map(item => {
         const c = choice(item);
-        return { source: item.source, title: (c.title || '').trim(), author: authorOf(item).trim(), size: c.size || 'half' };
+        return { source: item.source, title: (c.title || '').trim(), author: authorOf(item).trim(), size: c.size || DEFAULT_SIZE };
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, items, choices }, null, 2)], { type: 'application/json' }));
