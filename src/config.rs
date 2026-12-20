@@ -23,6 +23,10 @@ pub struct Config {
     pub offtopic: OfftopicConfig,
     #[serde(default)]
     pub gallery: GalleryConfig,
+    #[serde(default)]
+    pub reddit: EmbedConfig,
+    #[serde(default)]
+    pub instagram: EmbedConfig,
 }
 
 #[derive(Clone, Deserialize)]
@@ -86,6 +90,16 @@ impl Default for GalleryConfig {
             allowed_roles: Vec::new(),
         }
     }
+}
+
+/// The answers to links of a site whose own embeds don't work
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmbedConfig {
+    /// Needs the Message Content Intent, without it Discord closes the connection
+    pub enabled: bool,
+    /// Has to understand the same paths as the original site. There is a default if it's empty.
+    pub embed_host: String,
 }
 
 impl GalleryConfig {
@@ -187,5 +201,7 @@ mod tests {
         assert_eq!(config.teamspeak.discord_channel_ids, [Id::new(4)]);
         assert_eq!(config.offtopic.main_category, Some(Id::new(6)));
         assert!(!config.gallery.is_configured());
+        assert!(!config.reddit.enabled);
+        assert!(!config.instagram.enabled);
     }
 }

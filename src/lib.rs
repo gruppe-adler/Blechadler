@@ -1,9 +1,12 @@
+pub mod answers;
 pub mod bot;
 pub mod bulk;
 pub mod commands;
 pub mod config;
 pub mod discord;
+pub mod embeds;
 pub mod gallery;
 pub mod item;
+pub mod links;
 pub mod teamspeak;
 pub mod youtube;

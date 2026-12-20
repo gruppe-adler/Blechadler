@@ -1,17 +1,22 @@
 //! Sends interactions to the bot and checks its requests to a fake Discord and homepage
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use blechadler::{
     bot::Bot,
     commands::{gallery::Gallery, offtopic::Offtopic, teamspeak::announce},
     config::Config,
+    embeds::EmbedFixer,
     gallery::GalleryClient,
     teamspeak::{Event, Teamspeak},
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use twilight_http::Client;
+use twilight_model::{channel::message::AllowedMentions, id::Id};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, method, path, query_param},
@@ -42,7 +47,9 @@ impl Test {
             "offtopic": { "allowedRoles": [ADLER], "mainCategory": "10", "archiveCategory": "11" },
             "gallery": {
                 "url": homepage.uri(), "discordChannelIDs": [GALLERY_CHANNEL], "allowedRoles": [ADLER]
-            }
+            },
+            "reddit": { "enabled": true, "embedHost": "embed.example" },
+            "instagram": { "enabled": true, "embedHost": "insta.example" }
         }))
         .unwrap();
 
@@ -50,6 +57,8 @@ impl Test {
             .token("token".into())
             .proxy(discord.address().to_string(), true)
             .ratelimiter(None)
+            // like in main.rs
+            .default_allowed_mentions(AllowedMentions::default())
             .build();
         let gallery =
             GalleryClient::new(&config.gallery.url, &"x".repeat(32), Duration::ZERO).unwrap();
@@ -77,6 +86,7 @@ impl Test {
             ),
             offtopic: Offtopic::new(config.guild_id, config.client_id, &config.offtopic),
             gallery: Some(Gallery::new(gallery, config.guild_id, &config.gallery)),
+            embeds: EmbedFixer::with_embed_delay(&config, Duration::from_millis(10)),
             config,
         };
         Self {
@@ -901,4 +911,546 @@ async fn gallery_modal_works_only_once() {
     test.submit(&[ADLER], "gallery:999", &[]).await;
 
     assert!(text(&test.answer().await).contains("zu lange gedauert"));
+}
+
+const REPLY: &str = "/channels/70/messages";
+const ORIGINAL: &str = "/channels/70/messages/300";
+const SENT_REPLY: &str = "/channels/70/messages/301";
+const REPLY_PATH: &str = "/api/v10/channels/70/messages/301";
+
+static VIDEO_EMBED: LazyLock<Value> = LazyLock::new(
+    || json!({ "type": "video", "title": "Titel", "video": { "url": "https://embed.example/v" } }),
+);
+static ERROR_EMBED: LazyLock<Value> = LazyLock::new(
+    || json!({ "type": "link", "description": "Reddit blocked the request.\nReddit is actively" }),
+);
+
+fn message(id: &str, content: &str) -> Value {
+    json!({
+        "id": id, "channel_id": "70", "guild_id": "2", "type": 0, "content": content,
+        "author": user("61", "author"), "attachments": [], "embeds": [], "mentions": [],
+        "mention_roles": [], "mention_everyone": false, "pinned": false, "tts": false,
+        "timestamp": "2016-04-30T11:18:25.796000+00:00", "edited_timestamp": null,
+        "components": [], "flags": 0,
+    })
+}
+
+impl Test {
+    /// Somebody writes a message, whose properties can be changed
+    async fn message(&self, content: &str, changes: Value) {
+        let mut message = message("300", content);
+        for (key, value) in changes.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        self.discord_answers("POST", REPLY, self::message("301", ""))
+            .await;
+        self.discord_answers("PATCH", ORIGINAL, json!({})).await;
+        // unless the test already has other embeds
+        self.reply_gets_embeds(json!([VIDEO_EMBED.clone(), { "type": "components" }]))
+            .await;
+        self.bot
+            .handle_message(serde_json::from_value(message).unwrap())
+            .await;
+    }
+
+    async fn reply_gets_embeds(&self, embeds: Value) {
+        let mut reply = message("301", "");
+        reply["embeds"] = embeds;
+        self.discord_answers("GET", SENT_REPLY, reply).await;
+    }
+
+    /// Discord's own embeds of the message
+    async fn message_gets_embeds(&self, embeds: Value) {
+        let mut original = message("300", "");
+        original["embeds"] = embeds;
+        self.discord_answers("GET", ORIGINAL, original).await;
+    }
+
+    async fn replies(&self) -> Vec<Value> {
+        self.requests("POST", REPLY).await
+    }
+}
+
+#[tokio::test]
+async fn reddit_link_is_answered_without_a_ping() {
+    let test = Test::start().await;
+    test.message(
+        "lol https://www.reddit.com/r/aww/s/PfFj7TdhlT ||https://redd.it/90bu6w||",
+        json!({ "flags": 4096 }),
+    )
+    .await;
+
+    let replies = test.replies().await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0]["content"],
+        "[Reddit-Vorschau](https://embed.example/r/aww/s/PfFj7TdhlT) von embed.example\n\
+        ||[Reddit-Vorschau](https://embed.example/comments/90bu6w) von embed.example||"
+    );
+    assert_eq!(replies[0]["message_reference"]["message_id"], "300");
+    assert_eq!(replies[0]["allowed_mentions"]["parse"], json!([]));
+    assert_ne!(replies[0]["allowed_mentions"]["replied_user"], json!(true));
+
+    // Discord doesn't allow to change anything else, and the other flags have to stay
+    assert_eq!(
+        test.requests("PATCH", ORIGINAL).await,
+        [json!({ "flags": 4096 | 4 })]
+    );
+}
+
+#[tokio::test]
+async fn reddit_video_is_answered_with_the_post_of_its_embed() {
+    let embed = json!({
+        "type": "link", "url": "https://www.reddit.com/r/aww/comments/90bu6w/title/?share_id=x",
+    });
+    let expected =
+        "[Reddit-Vorschau](https://embed.example/r/aww/comments/90bu6w/title) von embed.example";
+
+    // Discord adds the embed later
+    let test = Test::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v10{ORIGINAL}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message("300", "")))
+        .up_to_n_times(2)
+        .mount(&test.discord)
+        .await;
+    test.message_gets_embeds(json!([embed])).await;
+    test.message("https://v.redd.it/abc123", json!({})).await;
+    assert_eq!(test.replies().await[0]["content"], expected);
+    assert_eq!(test.requests("GET", ORIGINAL).await.len(), 3);
+    assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
+
+    // Discord already knows the link
+    let test = Test::start().await;
+    test.message("https://v.redd.it/abc123", json!({ "embeds": [embed] }))
+        .await;
+    assert_eq!(test.replies().await[0]["content"], expected);
+    assert!(test.requests("GET", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_message_stays_as_it_is_if_the_post_is_unknown() {
+    let unknown = json!([{ "type": "link", "url": "https://v.redd.it/abc123" }]);
+    let test = Test::start().await;
+    test.message_gets_embeds(unknown.clone()).await;
+    test.message("https://v.redd.it/abc123", json!({})).await;
+    assert!(test.replies().await.is_empty());
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+
+    // deleted before the embed appeared, so there is nothing to wait for
+    let test = Test::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v10{ORIGINAL}")))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "code": 10008, "message": "Unknown Message",
+        })))
+        .mount(&test.discord)
+        .await;
+    test.message("https://v.redd.it/abc123", json!({})).await;
+    assert!(test.replies().await.is_empty());
+    assert_eq!(test.requests("GET", ORIGINAL).await.len(), 1);
+
+    // the embed of the video is the only one it has
+    let test = Test::start().await;
+    test.message_gets_embeds(unknown).await;
+    test.message("https://v.redd.it/abc123 https://redd.it/90bu6w", json!({}))
+        .await;
+    assert_eq!(test.replies().await.len(), 1);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_keeps_embeds_of_other_links() {
+    let test = Test::start().await;
+    test.message(
+        "https://redd.it/90bu6w https://youtu.be/dQw4w9WgXcQ",
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(test.replies().await.len(), 1);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_ignores_bots_other_guilds_and_hidden_embeds() {
+    let test = Test::start().await;
+    let link = "https://redd.it/90bu6w";
+    let mut bot = user("62", "bot");
+    bot["bot"] = json!(true);
+
+    test.message(link, json!({ "author": bot })).await;
+    test.message(link, json!({ "guild_id": "3" })).await;
+    test.message(link, json!({ "flags": 4 })).await;
+    test.message("kein Link", json!({})).await;
+
+    assert!(test.replies().await.is_empty());
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_reply_is_deleted_with_the_message() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.message("https://redd.it/90bu6w", json!({})).await;
+
+    test.bot
+        .handle_deleted_messages(Id::new(70), &[Id::new(299)])
+        .await;
+    assert!(test.deleted().await.is_empty());
+
+    // the second time there is nothing left to delete
+    for _ in 0..2 {
+        test.bot
+            .handle_deleted_messages(Id::new(70), &[Id::new(299), Id::new(300)])
+            .await;
+        assert_eq!(test.deleted().await, [REPLY_PATH]);
+    }
+}
+
+#[tokio::test]
+async fn reddit_reply_is_deleted_if_the_message_is_deleted_while_sending() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v10{REPLY}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(message("301", ""))
+                .set_delay(Duration::from_millis(500)),
+        )
+        .mount(&test.discord)
+        .await;
+
+    let delete = async {
+        while test.replies().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        test.bot
+            .handle_deleted_messages(Id::new(70), &[Id::new(300)])
+            .await;
+        assert!(test.deleted().await.is_empty(), "reply is not known yet");
+    };
+    tokio::join!(test.message("https://redd.it/90bu6w", json!({})), delete);
+
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_reply_is_deleted_if_its_embed_does_not_work() {
+    for embeds in [json!([]), json!([*ERROR_EMBED])] {
+        let test = Test::start().await;
+        test.allow_deleting().await;
+        test.reply_gets_embeds(embeds).await;
+        test.message("https://redd.it/90bu6w", json!({})).await;
+
+        assert_eq!(test.deleted().await, [REPLY_PATH]);
+        assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn reddit_keeps_both_if_only_some_embeds_work() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.reply_gets_embeds(json!([*VIDEO_EMBED, *ERROR_EMBED]))
+        .await;
+    test.message("https://redd.it/aaa https://redd.it/bbb", json!({}))
+        .await;
+
+    assert!(test.deleted().await.is_empty());
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_waits_for_the_embed() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    Mock::given(method("GET"))
+        .and(path(REPLY_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message("301", "")))
+        .up_to_n_times(2)
+        .mount(&test.discord)
+        .await;
+    test.message("https://redd.it/90bu6w", json!({})).await;
+
+    assert_eq!(test.requests("GET", SENT_REPLY).await.len(), 3);
+    assert!(test.deleted().await.is_empty());
+    assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
+}
+
+#[tokio::test]
+async fn reddit_stops_waiting_if_the_message_is_deleted() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    Mock::given(method("GET"))
+        .and(path(REPLY_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(message("301", ""))
+                .set_delay(Duration::from_millis(300)),
+        )
+        .up_to_n_times(1)
+        .mount(&test.discord)
+        .await;
+
+    let delete = async {
+        while test.requests("GET", SENT_REPLY).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        test.bot
+            .handle_deleted_messages(Id::new(70), &[Id::new(300)])
+            .await;
+    };
+    tokio::join!(test.message("https://redd.it/90bu6w", json!({})), delete);
+
+    assert_eq!(test.requests("GET", SENT_REPLY).await.len(), 1);
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn reddit_and_instagram_links_are_answered_together() {
+    let test = Test::start().await;
+    test.message(
+        "https://redd.it/90bu6w https://www.instagram.com/p/Ab_12/?igsh=x&img_index=2",
+        json!({}),
+    )
+    .await;
+
+    let replies = test.replies().await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0]["content"],
+        "[Reddit-Vorschau](https://embed.example/comments/90bu6w) von embed.example\n\
+        [Instagram-Vorschau](https://insta.example/p/Ab_12?img_index=2) von insta.example"
+    );
+    assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
+}
+
+#[tokio::test]
+async fn links_of_disabled_sites_keep_their_embed() {
+    let mut test = Test::start().await;
+    test.bot.config.reddit.enabled = false;
+    test.bot.embeds = EmbedFixer::with_embed_delay(&test.bot.config, Duration::from_millis(10));
+
+    test.message("https://redd.it/90bu6w", json!({})).await;
+    assert!(test.replies().await.is_empty());
+
+    test.message(
+        "https://redd.it/90bu6w https://www.instagram.com/reel/Ab_12/",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        test.replies().await[0]["content"],
+        "[Instagram-Vorschau](https://insta.example/reel/Ab_12) von insta.example"
+    );
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+
+    test.bot.config.instagram.enabled = false;
+    assert!(EmbedFixer::new(&test.bot.config).is_none());
+}
+
+impl Test {
+    async fn edit(&self, content: &str, changes: Value) {
+        let mut message = message("300", content);
+        for (key, value) in changes.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        self.bot
+            .handle_edited_message(serde_json::from_value(message).unwrap())
+            .await;
+    }
+
+    async fn discord_fails(&self, verb: &str, route: &str, times: u64) {
+        Mock::given(method(verb))
+            .and(path(format!("/api/v10{route}")))
+            .respond_with(ResponseTemplate::new(502))
+            .up_to_n_times(times)
+            .mount(&self.discord)
+            .await;
+    }
+
+    async fn wait_for_check(&self) {
+        while self.requests("GET", SENT_REPLY).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn several_embeds_of_one_link_count_once() {
+    let embed = |url| json!({ "type": "rich", "url": url, "image": { "url": "https://x/1" } });
+    let (a, b) = (
+        embed("https://embed.example/a"),
+        embed("https://embed.example/b"),
+    );
+
+    for (embeds, hidden) in [(json!([a, a]), 0), (json!([a, a, b]), 1)] {
+        let test = Test::start().await;
+        test.reply_gets_embeds(embeds).await;
+        test.message("https://redd.it/aaa https://redd.it/bbb", json!({}))
+            .await;
+        assert_eq!(test.replies().await.len(), 1);
+        assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), hidden);
+    }
+}
+
+#[tokio::test]
+async fn reddit_video_is_not_confused_with_other_links() {
+    let embed =
+        json!([{ "type": "link", "url": "https://www.reddit.com/r/aww/comments/other/title/" }]);
+    let posts =
+        "https://redd.it/a https://redd.it/b https://redd.it/c https://redd.it/d https://redd.it/e";
+    for (others, count) in [("https://www.reddit.com/r/aww/s/xyz", 1), (posts, 4)] {
+        let test = Test::start().await;
+        test.message(
+            &format!("https://v.redd.it/abc {others}"),
+            json!({ "embeds": embed }),
+        )
+        .await;
+
+        let replies = test.replies().await;
+        let content = replies[0]["content"].as_str().unwrap();
+        assert_eq!(content.lines().count(), count, "{content}");
+        assert!(!content.contains("other"), "{content}");
+        assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn reddit_reply_survives_a_failed_check() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.discord_fails("GET", SENT_REPLY, 2).await;
+    test.message("https://redd.it/aaa", json!({})).await;
+    assert!(test.deleted().await.is_empty());
+    assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
+
+    // nobody knows whether it works
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.discord_fails("GET", SENT_REPLY, 100).await;
+    test.message("https://redd.it/aaa", json!({})).await;
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn deleting_a_reply_is_tried_again() {
+    let test = Test::start().await;
+    test.discord_fails("DELETE", SENT_REPLY, 2).await;
+    test.allow_deleting().await;
+    test.message("https://redd.it/aaa", json!({})).await;
+
+    test.bot
+        .handle_deleted_messages(Id::new(70), &[Id::new(300)])
+        .await;
+    assert_eq!(test.deleted().await, [REPLY_PATH; 3]);
+}
+
+#[tokio::test]
+async fn edited_links_get_a_new_answer() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.message("https://redd.it/aaa", json!({})).await;
+
+    // Discord also reports new embeds and flags as an edit
+    test.edit("schau: https://redd.it/aaa", json!({ "flags": 4 }))
+        .await;
+    assert_eq!(test.replies().await.len(), 1);
+    assert!(test.deleted().await.is_empty());
+
+    test.edit("https://redd.it/bbb", json!({ "flags": 4 }))
+        .await;
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    let replies = test.replies().await;
+    assert_eq!(replies.len(), 2);
+    assert!(replies[1]["content"].as_str().unwrap().contains("bbb"));
+
+    // the embeds of other links are visible again
+    test.edit("https://youtu.be/dQw4w9WgXcQ", json!({ "flags": 4 }))
+        .await;
+    assert_eq!(test.deleted().await.len(), 2);
+    assert_eq!(test.replies().await.len(), 2);
+    let flags: Vec<_> = test
+        .requests("PATCH", ORIGINAL)
+        .await
+        .iter()
+        .map(|body| body["flags"].as_u64().unwrap())
+        .collect();
+    assert_eq!(flags, [4, 0, 4, 0]);
+
+    // there is no answer left
+    test.edit("https://redd.it/ccc", json!({})).await;
+    assert_eq!(test.replies().await.len(), 2);
+}
+
+#[tokio::test]
+async fn edit_while_waiting_does_not_hide_other_embeds() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    Mock::given(method("GET"))
+        .and(path(REPLY_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(message("301", ""))
+                .set_delay(Duration::from_millis(300)),
+        )
+        .up_to_n_times(1)
+        .mount(&test.discord)
+        .await;
+
+    let edit = async {
+        test.wait_for_check().await;
+        test.edit("https://youtu.be/dQw4w9WgXcQ", json!({})).await;
+    };
+    tokio::join!(test.message("https://redd.it/aaa", json!({})), edit);
+
+    assert_eq!(test.replies().await.len(), 1);
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_deletes_only_unfinished_replies() {
+    let test = Test::start().await;
+    test.allow_deleting().await;
+    test.message("https://redd.it/aaa", json!({})).await;
+    test.bot.stop();
+    assert!(test.deleted().await.is_empty());
+
+    let mut test = Test::start().await;
+    // without stopping it would take minutes
+    test.bot.embeds = EmbedFixer::with_embed_delay(&test.bot.config, Duration::from_secs(60));
+    test.allow_deleting().await;
+    let stop = async {
+        while test.replies().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        test.bot.stop();
+    };
+    let both = async { tokio::join!(test.message("https://redd.it/aaa", json!({})), stop) };
+    tokio::time::timeout(Duration::from_secs(10), both)
+        .await
+        .expect("stopping took too long");
+
+    assert_eq!(test.deleted().await, [REPLY_PATH]);
+    assert!(test.requests("PATCH", ORIGINAL).await.is_empty());
+}
+
+#[tokio::test]
+async fn too_many_links_of_one_author_are_ignored() {
+    let test = Test::start().await;
+    for id in 400..412 {
+        test.message("https://redd.it/aaa", json!({ "id": id.to_string() }))
+            .await;
+    }
+    assert_eq!(test.replies().await.len(), 10);
+
+    let other = json!({ "id": "500", "author": user("62", "other") });
+    test.message("https://redd.it/aaa", other).await;
+    assert_eq!(test.replies().await.len(), 11);
 }
