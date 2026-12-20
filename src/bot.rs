@@ -1,4 +1,4 @@
-//! Passes interactions to the commands
+//! Passes interactions to the commands and messages to the embed fixer
 
 use std::sync::Arc;
 
@@ -13,7 +13,11 @@ use twilight_model::{
             modal::ModalInteractionData,
         },
     },
-    id::{Id, marker::ChannelMarker},
+    channel::Message,
+    id::{
+        Id,
+        marker::{ChannelMarker, MessageMarker},
+    },
 };
 
 use crate::{
@@ -25,6 +29,7 @@ use crate::{
     },
     config::Config,
     discord::{ModalFields, OOPS, Responder, UserError},
+    embeds::EmbedFixer,
     teamspeak::Teamspeak,
 };
 
@@ -34,6 +39,7 @@ pub struct Bot {
     pub teamspeak: Teamspeak,
     pub offtopic: Option<Offtopic>,
     pub gallery: Option<Gallery>,
+    pub embeds: Option<EmbedFixer>,
 }
 
 impl Bot {
@@ -84,6 +90,40 @@ impl Bot {
         };
         if let Err(error) = responder.error(message).await {
             error!(?error, "could not tell the user about an error");
+        }
+    }
+
+    pub async fn handle_message(&self, message: Message) {
+        if let Some(embeds) = &self.embeds
+            && message.guild_id == Some(self.config.guild_id)
+        {
+            embeds.handle_message(&self.http, message).await;
+        }
+    }
+
+    pub async fn handle_edited_message(&self, message: Message) {
+        if let Some(embeds) = &self.embeds {
+            embeds.handle_edit(&self.http, message).await;
+        }
+    }
+
+    pub async fn handle_deleted_messages(
+        &self,
+        channel_id: Id<ChannelMarker>,
+        message_ids: &[Id<MessageMarker>],
+    ) {
+        let Some(embeds) = &self.embeds else { return };
+        for &message_id in message_ids {
+            embeds
+                .handle_deletion(&self.http, channel_id, message_id)
+                .await;
+        }
+    }
+
+    /// Running commands still have to be finished after that
+    pub fn stop(&self) {
+        if let Some(embeds) = &self.embeds {
+            embeds.stop();
         }
     }
 

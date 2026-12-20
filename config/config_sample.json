@@ -25,5 +25,17 @@
         "token": "",
         "discordChannelIDs": [],
         "allowedRoles": []
+    },
+    "reddit": {
+        "enabled": false,
+        "embedHost": "vxreddit.com"
+    },
+    "instagram": {
+        "enabled": false,
+        "embedHost": "oginstagram.com"
+    },
+    "x": {
+        "enabled": false,
+        "embedHost": "fixupx.com"
     }
 }

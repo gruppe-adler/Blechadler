@@ -8,6 +8,7 @@ Discord bot of Gruppe Adler, written in Rust.
   Also available with a right click on a message > Apps > **Leet-Zeit anzeigen**.
 - Right click on a message > Apps > **Zur Galerie hinzufügen** adds its images and YouTube videos to the
   [gallery](https://gruppe-adler.de/ueber-uns/eindruecke) on the homepage.
+- Answers Reddit, Instagram and X links with links whose embeds show pictures and videos, and hides the broken embeds.
 
 ## Configuration
 
@@ -29,6 +30,31 @@ Channels made with `/offtopic create` are hidden from `@everyone`, but can be se
 Everything else is taken over from the permissions of the category, so roles which are allowed to see the category can
 also see all new channels.
 
+`reddit.enabled`, `instagram.enabled` and `x.enabled` turn on the answers to links of these sites:
+- First turn on the **Message Content Intent** of the bot in the
+  [Developer Portal](https://discord.com/developers/applications). Without it Discord closes the connection, and the
+  whole bot stops.
+- The bot needs the permissions to send messages, also in threads, to embed links, and to read the message history. To
+  hide the broken embed it also needs the permission to manage messages.
+- The broken embed is only hidden after the embed of the answer has appeared. If there is none within about twelve
+  seconds, or only an error, the bot deletes its answer and the message stays as it was.
+- Discord can only hide all embeds of a message at once. So they stay if the message also contains other links.
+- Links in `<>` and to profiles are ignored.
+- Links to `v.redd.it` don't contain the post, and Reddit blocks bots which ask for it. So the bot takes it from the
+  embed of Discord, and does nothing if there is none.
+  It also does nothing if the message contains Reddit share links or more than five links as well, because then it's not
+  clear which embed belongs to the video.
+- If the message gets deleted, the bot also deletes its answer. If its links are edited, the bot replaces the answer. It only
+  remembers the latest 1000 answers since its last start, older ones stay as they are.
+- Each member gets at most ten answers per minute, and the bot works on at most 20 messages at the same time. Other links
+  are ignored.
+- The answers name the site which provides the embed, because it doesn't belong to Reddit, Instagram or X.
+
+`reddit.embedHost`, `instagram.embedHost` and `x.embedHost` are the sites which provide the embeds, by default
+`vxreddit.com`, `oginstagram.com` and `fixupx.com`. If one stops working, it can be replaced with any other site which uses
+the same paths as the original, e.g. `redditez.com` or `vxtwitter.com`. Restart the bot afterwards. `rxddit.com` doesn't
+work anymore, because Reddit blocks it.
+
 Without channels, roles and token the gallery is disabled. `/offtopic` is disabled without its two categories.
 
 `RUST_LOG=blechadler=debug` shows more logs.
@@ -39,7 +65,8 @@ Everything which was posted in the gallery channels before can be imported once.
 running bot. Threads are not included.
 
 1. Turn on the **Message Content Intent** of the bot in the [Developer Portal](https://discord.com/developers/applications).
-   Otherwise Discord hides the attachments. It isn't needed for anything else, so turn it off again afterwards.
+   Otherwise Discord hides the attachments. Turn it off again afterwards, unless the answers to links are
+   enabled.
    The bot also needs the permissions to view the channels and to read their history.
 2. `cargo run -- --gallery-export gallery-export` downloads everything to the folder `gallery-export`. If it was
    interrupted, start it again.
@@ -67,7 +94,8 @@ Every push to `main` publishes `gruppeadler/blechadler:latest` after all checks 
 then updates the running container. Each image is also tagged with its commit, which can be used to go back.
 
 When the bot stops, it waits up to a minute for running commands. Docker and watchtower kill it after ten seconds, which can
-interrupt gallery uploads. To prevent that, set `stop_grace_period: 1m` for the container and `--stop-timeout 60s` for
+interrupt gallery uploads. Answers to links whose embed didn't appear yet are deleted immediately, but that can also take longer
+if Discord has problems. To prevent that, set `stop_grace_period: 1m` for the container and `--stop-timeout 60s` for
 watchtower.
 
 The container runs as `nobody` (id 65534) and not as root. `config.json` contains secrets, so only this user should be
