@@ -29,6 +29,8 @@ pub struct Config {
     pub instagram: EmbedConfig,
     #[serde(default)]
     pub x: EmbedConfig,
+    #[serde(default)]
+    pub steam: EmbedConfig,
 }
 
 #[derive(Clone, Deserialize)]
@@ -100,7 +102,8 @@ impl Default for GalleryConfig {
 pub struct EmbedConfig {
     /// Needs the Message Content Intent, without it Discord closes the connection
     pub enabled: bool,
-    /// Has to understand the same paths as the original site. There is a default if it's empty.
+    /// Has to understand the same paths as the original site, for Steam `/post/<id>`. There is a
+    /// default if it's empty.
     pub embed_host: String,
 }
 
@@ -206,5 +209,6 @@ mod tests {
         assert!(!config.reddit.enabled);
         assert!(!config.instagram.enabled);
         assert!(!config.x.enabled);
+        assert!(!config.steam.enabled);
     }
 }

@@ -50,7 +50,8 @@ impl Test {
             },
             "reddit": { "enabled": true, "embedHost": "embed.example" },
             "instagram": { "enabled": true, "embedHost": "insta.example" },
-            "x": { "enabled": true, "embedHost": "x.example" }
+            "x": { "enabled": true, "embedHost": "x.example" },
+            "steam": { "enabled": true, "embedHost": "steam.example" }
         }))
         .unwrap();
 
@@ -1216,11 +1217,13 @@ async fn links_of_all_sites_are_answered_together() {
     let test = Test::start().await;
     test.reply_gets_embeds(json!([
         { "type": "components" }, { "type": "components" }, { "type": "components" },
+        { "type": "components" },
     ]))
     .await;
     test.message(
         "https://redd.it/90bu6w https://www.instagram.com/p/Ab_12/?igsh=x&img_index=2 \
-        https://x.com/jack/status/20?s=20",
+        https://x.com/jack/status/20?s=20 \
+        https://steamcommunity.com/sharedfiles/filedetails/?id=3796043119",
         json!({}),
     )
     .await;
@@ -1231,7 +1234,8 @@ async fn links_of_all_sites_are_answered_together() {
         replies[0]["content"],
         "[Reddit-Vorschau](https://embed.example/comments/90bu6w) von embed.example\n\
         [Instagram-Vorschau](https://insta.example/p/Ab_12?img_index=2) von insta.example\n\
-        [X-Vorschau](https://x.example/jack/status/20) von x.example"
+        [X-Vorschau](https://x.example/jack/status/20) von x.example\n\
+        [Workshop-Vorschau](https://steam.example/post/3796043119) von steam.example"
     );
     assert_eq!(test.requests("PATCH", ORIGINAL).await.len(), 1);
 }
@@ -1258,6 +1262,7 @@ async fn links_of_disabled_sites_keep_their_embed() {
 
     test.bot.config.instagram.enabled = false;
     test.bot.config.x.enabled = false;
+    test.bot.config.steam.enabled = false;
     assert!(EmbedFixer::new(&test.bot.config).is_none());
 }
 
