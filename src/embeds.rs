@@ -1,4 +1,4 @@
-//! Answers Reddit, Instagram and X links with links whose embeds show pictures and videos
+//! Answers Reddit, Instagram, X and Steam Workshop links with links whose embeds show pictures and videos
 
 use std::{collections::HashSet, time::Duration};
 
@@ -61,6 +61,7 @@ pub struct EmbedFixer {
     reddit_host: Option<String>,
     instagram_host: Option<String>,
     x_host: Option<String>,
+    steam_host: Option<String>,
     /// Between the checks of the embeds, and before trying something again
     delay: Duration,
     answers: Answers,
@@ -80,12 +81,13 @@ impl EmbedFixer {
             reddit_host: embed_host(&config.reddit, "vxreddit.com"),
             instagram_host: embed_host(&config.instagram, "oginstagram.com"),
             x_host: embed_host(&config.x, "fixupx.com"),
+            steam_host: embed_host(&config.steam, "fixsteamcommunity.com"),
             delay,
             answers: Answers::default(),
             authors: AuthorLimit::default(),
             tasks: Semaphore::new(MAX_TASKS),
         };
-        [Site::Reddit, Site::Instagram, Site::X]
+        [Site::Reddit, Site::Instagram, Site::X, Site::Steam]
             .iter()
             .any(|site| fixer.host(*site).is_some())
             .then_some(fixer)
@@ -96,6 +98,7 @@ impl EmbedFixer {
             Site::Reddit => self.reddit_host.as_deref(),
             Site::Instagram => self.instagram_host.as_deref(),
             Site::X => self.x_host.as_deref(),
+            Site::Steam => self.steam_host.as_deref(),
         }
     }
 
@@ -532,6 +535,7 @@ fn link_text(site: Site) -> &'static str {
         Site::Reddit => "Reddit-Vorschau",
         Site::Instagram => "Instagram-Vorschau",
         Site::X => "X-Vorschau",
+        Site::Steam => "Workshop-Vorschau",
     }
 }
 

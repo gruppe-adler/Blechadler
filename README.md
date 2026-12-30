@@ -8,7 +8,8 @@ Discord bot of Gruppe Adler, written in Rust.
   Also available with a right click on a message > Apps > **Leet-Zeit anzeigen**.
 - Right click on a message > Apps > **Zur Galerie hinzufügen** adds its images and YouTube videos to the
   [gallery](https://gruppe-adler.de/ueber-uns/eindruecke) on the homepage.
-- Answers Reddit, Instagram and X links with links whose embeds show pictures and videos, and hides the broken embeds.
+- Answers Reddit, Instagram, X and Steam Workshop links with links whose embeds show pictures and videos, and hides the
+  broken embeds.
 
 ## Configuration
 
@@ -30,7 +31,7 @@ Channels made with `/offtopic create` are hidden from `@everyone`, but can be se
 Everything else is taken over from the permissions of the category, so roles which are allowed to see the category can
 also see all new channels.
 
-`reddit.enabled`, `instagram.enabled` and `x.enabled` turn on the answers to links of these sites:
+`reddit.enabled`, `instagram.enabled`, `x.enabled` and `steam.enabled` turn on the answers to links of these sites:
 - First turn on the **Message Content Intent** of the bot in the
   [Developer Portal](https://discord.com/developers/applications). Without it Discord closes the connection, and the
   whole bot stops.
@@ -39,7 +40,8 @@ also see all new channels.
 - The broken embed is only hidden after the embed of the answer has appeared. If there is none within about twelve
   seconds, or only an error, the bot deletes its answer and the message stays as it was.
 - Discord can only hide all embeds of a message at once. So they stay if the message also contains other links.
-- Links in `<>` and to profiles are ignored.
+- Links in `<>` and to profiles are ignored. Of Steam only links to Workshop items and collections
+  (`steamcommunity.com/sharedfiles/filedetails/?id=…`) are answered.
 - Links to `v.redd.it` don't contain the post, and Reddit blocks bots which ask for it. So the bot takes it from the
   embed of Discord, and does nothing if there is none.
   It also does nothing if the message contains Reddit share links or more than five links as well, because then it's not
@@ -48,11 +50,12 @@ also see all new channels.
   remembers the latest 1000 answers since its last start, older ones stay as they are.
 - Each member gets at most ten answers per minute, and the bot works on at most 20 messages at the same time. Other links
   are ignored.
-- The answers name the site which provides the embed, because it doesn't belong to Reddit, Instagram or X.
+- The answers name the site which provides the embed, because it doesn't belong to Reddit, Instagram, X or Steam.
 
-`reddit.embedHost`, `instagram.embedHost` and `x.embedHost` are the sites which provide the embeds, by default
-`vxreddit.com`, `oginstagram.com` and `fixupx.com`. If one stops working, it can be replaced with any other site which uses
-the same paths as the original, e.g. `redditez.com` or `vxtwitter.com`. Restart the bot afterwards. `rxddit.com` doesn't
+`reddit.embedHost`, `instagram.embedHost`, `x.embedHost` and `steam.embedHost` are the sites which provide the embeds, by
+default `vxreddit.com`, `oginstagram.com`, `fixupx.com` and `fixsteamcommunity.com`. If one stops working, it can be replaced
+with any other site which uses the same paths as the original, e.g. `redditez.com` or `vxtwitter.com`. For Steam the
+replacement has to understand `/post/<id>` like `fixsteamcommunity.com`. Restart the bot afterwards. `rxddit.com` doesn't
 work anymore, because Reddit blocks it.
 
 Without channels, roles and token the gallery is disabled. `/offtopic` is disabled without its two categories.

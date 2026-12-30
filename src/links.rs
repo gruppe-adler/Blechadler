@@ -1,4 +1,4 @@
-//! Finds the Reddit, Instagram and X links in messages
+//! Finds the Reddit, Instagram, X and Steam Workshop links in messages
 
 use std::ops::Range;
 
@@ -9,6 +9,8 @@ pub enum Site {
     Reddit,
     Instagram,
     X,
+    /// Only the Workshop
+    Steam,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +65,7 @@ pub fn parse(url: &Url) -> Option<Link> {
         ("x.com" | "twitter.com" | "mobile.x.com" | "mobile.twitter.com", segments) => {
             parse_x(segments)
         }
+        ("steamcommunity.com", segments) => parse_steam(url, segments),
         (host, segments) if host == "reddit.com" || host.ends_with(".reddit.com") => {
             parse_reddit(segments)
         }
@@ -129,6 +132,19 @@ fn parse_x(segments: &[&str]) -> Option<Link> {
         return None;
     }
     path(Site::X, &[name, kind, id])
+}
+
+/// Workshop items and collections. The embed host has its own path for them.
+fn parse_steam(url: &Url, segments: &[&str]) -> Option<Link> {
+    if !matches!(segments, ["sharedfiles" | "workshop", "filedetails"]) {
+        return None;
+    }
+    let id = url
+        .query_pairs()
+        .find(|(key, _)| key == "id")
+        .map(|(_, id)| id)?;
+    let is_number = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| Link::Post(Site::Steam, format!("/post/{id}")))
 }
 
 /// Returns None, if something could break out of the markdown link
@@ -351,6 +367,19 @@ mod tests {
     }
 
     #[test]
+    fn knows_all_kinds_of_steam_links() {
+        for link in [
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=3796043119",
+            "https://steamcommunity.com/sharedfiles/filedetails?id=3796043119",
+            "https://steamcommunity.com/workshop/filedetails/?id=3796043119",
+            "https://steamcommunity.com/sharedfiles/filedetails/?searchtext=&id=3796043119",
+        ] {
+            let expected = Link::Post(Site::Steam, "/post/3796043119".to_owned());
+            assert_eq!(parse_str(link), Some(expected), "{link}");
+        }
+    }
+
+    #[test]
     fn ignores_other_links() {
         for link in [
             "https://www.reddit.com/",
@@ -378,6 +407,15 @@ mod tests {
             "https://notreddit.com/r/aww/comments/90bu6w",
             "https://reddit.com.example.org/r/aww/comments/90bu6w",
             "https://www.reddit.com/r/aww/comments/90bu6w/a)b",
+            "https://steamcommunity.com/",
+            "https://steamcommunity.com/id/foo",
+            "https://steamcommunity.com/app/1874880/workshop/",
+            "https://steamcommunity.com/workshop/browse/?appid=1874880",
+            "https://steamcommunity.com/sharedfiles/filedetails/",
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=abc",
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=1)2",
+            "https://fixsteamcommunity.com/post/3796043119",
+            "https://store.steampowered.com/app/1874880/",
         ] {
             assert_eq!(parse_str(link), None, "{link}");
         }
